@@ -13,6 +13,7 @@ import numpy as np
 from . import analysis as _analysis
 from .analysis import Box, SoundBox, StripAnalysis
 from .hyphenation import hyphenate_text
+from .punctuation import fix_punctuation
 from .translation import Line
 
 HISTORY_LIMIT = 40
@@ -61,6 +62,7 @@ class TextBlock:
         self.arch = max(-150, min(150, int(value)))
 
     def set_text(self, text: str) -> None:
+        text = fix_punctuation(text)
         self.text = hyphenate_text(text) if self.is_reply else text
 
 

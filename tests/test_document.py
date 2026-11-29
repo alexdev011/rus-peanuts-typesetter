@@ -83,6 +83,15 @@ def test_editing_reply_text_rehyphenates():
     assert s.text == "ПРИХОДИТЬ"
 
 
+def test_quotes_and_ellipsis_from_translation_and_editing(doc):
+    """Прямых кавычек и … нет в Шрифте реплик: «лапки» и три точки — и в Переводе, и при правке."""
+    doc.set_translation(lines('- Он сказал: "Привет…"\n'))
+    assert doc.blocks[0].text.replace(SHY, "") == "ОН СКАЗАЛ: “ПРИВЕТ...”"
+    s = block(is_reply=False)
+    s.set_text('"БАЦ"…')
+    assert s.text == "“БАЦ”..."
+
+
 # ------------------------------------------------- расстановка по местам
 
 def test_replies_fill_bubbles_in_reading_order(doc):

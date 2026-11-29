@@ -12,6 +12,7 @@ from qtpy.QtWidgets import QGraphicsTextItem
 from .document import TextBlock
 from .fonts import FontLibrary
 from .hyphenation import SOFT_HYPHEN, hyphenate_text
+from .punctuation import fix_punctuation
 from .translation import Line
 
 REPLY_START_SIZE = 11.0
@@ -127,7 +128,8 @@ class Typography:
     def fit(self, line: Line, box) -> TextBlock:
         """Текстовый блок для строки Перевода, вписанный и отцентрованный в место на стрипе."""
         bx, by, bw, bh = box[0], box[1], box[2], box[3]
-        text = hyphenate_text(line.text.upper()) if line.is_reply else line.text.upper()
+        text = fix_punctuation(line.text).upper()
+        text = hyphenate_text(text) if line.is_reply else text
         block = TextBlock(
             text=text, is_reply=line.is_reply, font=self.fonts.default,
             x=0.0, y=0.0, width=bw,
