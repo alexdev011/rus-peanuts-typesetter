@@ -139,7 +139,7 @@ python -m pytest
 
 ```bash
 pip install pyinstaller
-pyinstaller --noconfirm --onedir --windowed --add-data "fonts;fonts" comic_typesetter.py
+pyinstaller --noconfirm --onedir --windowed --add-data "fonts;fonts" --icon assets/app_icon.ico comic_typesetter.py
 ```
 
-Готовый билд появится в папке `dist/comic_typesetter/`.
+Готовый билд появится в папке `dist/comic_typesetter/`. Иконка `.exe` берётся из `assets/app_icon.ico` — это та же картинка, что вшита в окно программы (`EMBEDDED_APP_ICON_B64` в `rus_peanuts/ui/embedded.py`).
