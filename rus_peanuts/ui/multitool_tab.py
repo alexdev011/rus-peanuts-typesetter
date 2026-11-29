@@ -6,6 +6,19 @@ from qtpy.QtWidgets import (
 
 from rus_peanuts import publishing
 
+from . import dialogs
+
+# Подсказки к операциям (наведи мышь на кнопку). Подробно — в «Руководстве».
+OPERATION_TIPS = {
+    "slice": "Разрезать Страницы на стрипы: обычную — на три, воскресную (имя на w) — на один",
+    "date": "Дать стрипам имена peГГГГ-ММ-ДД по алфавиту файлов, начиная с даты в поле Date",
+    "square": "Переложить ежедневный стрип в два ряда. Работает не со всеми стрипами — проверяй результат",
+    "nothing": "Ничего не менять, только сохранить в PNG (вместе с contrast — контрастнее)",
+    "acomics": "Подогнать стрип под размер Acomics",
+    "add_to_validation_list": "Добавить даты стрипов в Лист проверки",
+    "validate": "Проверить по Листу проверки, переведён ли стрип",
+}
+
 
 class MultiToolQtTab(QWidget):
     """Вкладка Multi tool for Pinats by Alimtair: подготовка стрипов к публикации (rus_peanuts.publishing)"""
@@ -29,6 +42,8 @@ class MultiToolQtTab(QWidget):
         mode_row = QHBoxLayout()
         self.rb_folder = QRadioButton("Folder")
         self.rb_file = QRadioButton("File")
+        self.rb_folder.setToolTip("Обработать все картинки папки (PNG, JPG, GIF)")
+        self.rb_file.setToolTip("Обработать один файл")
         self.rb_folder.setChecked(True)
         self.mode_group = QButtonGroup(self)
         self.mode_group.addButton(self.rb_folder, 1)
@@ -41,6 +56,7 @@ class MultiToolQtTab(QWidget):
         browse_row = QHBoxLayout()
         self.edit_path = QLineEdit()
         self.btn_browse = QPushButton("Browse")
+        self.btn_browse.setToolTip("Выбрать папку или файл")
         self.btn_browse.clicked.connect(self.browse)
         browse_row.addWidget(self.edit_path, stretch=1)
         browse_row.addWidget(self.btn_browse)
@@ -53,12 +69,14 @@ class MultiToolQtTab(QWidget):
         dec_box = QGroupBox("Decoration")
         dec_v = QVBoxLayout(dec_box)
         self.chk_contrast = QCheckBox("contrast")
+        self.chk_contrast.setToolTip("Сделать скан контрастнее: светлый фон — белым, тёмные линии — чёрными")
         dec_v.addWidget(self.chk_contrast)
         opts_row.addWidget(dec_box)
 
         date_box = QGroupBox("Date")
         date_v = QVBoxLayout(date_box)
         self.edit_date = QLineEdit("YYYY-MM-DD")
+        self.edit_date.setToolTip("Дата первого стрипа для операции Date, например 1963-04-08")
         date_v.addWidget(self.edit_date)
         opts_row.addWidget(date_box)
 
@@ -71,6 +89,7 @@ class MultiToolQtTab(QWidget):
         self.op_radios = {}
         for val, title in publishing.visible_operations().items():
             rb = QRadioButton(title)
+            rb.setToolTip(OPERATION_TIPS.get(val, ""))
             if val == "slice":
                 rb.setChecked(True)
             self.op_group.addButton(rb)
@@ -82,8 +101,13 @@ class MultiToolQtTab(QWidget):
         btn_row = QHBoxLayout()
         self.btn_go = QPushButton("Go")
         self.btn_go.setStyleSheet("font-weight: bold; padding: 8px 24px;")
+        self.btn_go.setToolTip("Запустить. Результат — в папке result рядом с программой")
         self.btn_go.clicked.connect(self.go_Multi)
         btn_row.addWidget(self.btn_go)
+        self.btn_guide = QPushButton("Руководство")
+        self.btn_guide.setToolTip("Как пользоваться Multi tool")
+        self.btn_guide.clicked.connect(lambda: dialogs.show_multitool_guide(self))
+        btn_row.addWidget(self.btn_guide)
         btn_row.addStretch()
 
         left_col.addLayout(btn_row)

@@ -176,6 +176,31 @@ def test_go_button_runs_selected_operation(typesetter, multitool):
     assert [img.shape for img in multitool.results().values()] == [(958, 1103)]
 
 
+def test_guide_explains_every_visible_operation():
+    from qtpy.QtWidgets import QTextBrowser
+    from rus_peanuts import publishing
+    from rus_peanuts.ui import dialogs
+
+    dlg = dialogs.multitool_guide_dialog(None)
+    text = dlg.findChild(QTextBrowser).toPlainText()
+    for title in ["Folder", "File", "contrast", "result", *publishing.visible_operations().values()]:
+        assert title in text, title
+    dlg.deleteLater()
+
+
+def test_guide_opens_from_the_tab_and_the_help_menu(typesetter, monkeypatch):
+    from rus_peanuts.ui import dialogs
+
+    opened = []
+    monkeypatch.setattr(dialogs, "show_multitool_guide", lambda parent: opened.append(parent))
+    win = typesetter.win
+    win.tab_multitool.btn_guide.click()
+    help_menu = next(a.menu() for a in win.menuBar().actions() if a.text() == "Справка")
+    next(a for a in help_menu.actions() if a.text() == "Руководство: Multi tool").trigger()
+    assert opened == [win.tab_multitool, win]
+    assert all(rb.toolTip() for rb in win.tab_multitool.op_radios)
+
+
 def test_acomics_and_validation_list_are_hidden_for_now(typesetter):
     shown = set(typesetter.win.tab_multitool.op_radios.values())
     assert shown == {"slice", "date", "square", "nothing"}

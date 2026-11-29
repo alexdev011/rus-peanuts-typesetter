@@ -1,8 +1,73 @@
-"""Окна «Руководство», «О нас» и «Изгиб текста»."""
+"""Окна «Руководство» (вёрстка и Multi tool), «О нас» и «Изгиб текста»."""
 from qtpy.QtCore import Qt
-from qtpy.QtWidgets import QDialog, QHBoxLayout, QLabel, QPushButton, QSlider, QVBoxLayout
+from qtpy.QtWidgets import QDialog, QHBoxLayout, QLabel, QPushButton, QSlider, QTextBrowser, QVBoxLayout
 
 from . import embedded
+
+MULTITOOL_GUIDE_HTML = (
+    "<h2>Multi tool: как подготовить стрипы</h2>"
+    "<p>Multi tool режет Страницы сборника на отдельные стрипы, датирует их и умеет делать Квадрат. "
+    "Всё, что он делает, кладётся в папку <b>result</b> рядом с программой (туда же сохраняет вёрстка). "
+    "Файл с таким же именем перезаписывается без вопроса.</p>"
+
+    "<h3>Обычный порядок</h3>"
+    "<p><b>1. Собери Страницы.</b> В одну папку — сканы страниц сборника: на каждой либо три ежедневных "
+    "выпуска, либо один воскресный. Имя воскресной Страницы начни с маленькой латинской буквы <code>w</code>, "
+    "например <code>wpage_101.png</code>: так программа поймёт, что это один большой стрип. "
+    "Подойдут PNG, JPG и GIF.</p>"
+    "<p><b>2. Нарежь.</b> Выбери <b>Folder</b>, нажми <b>Browse</b> и укажи папку со Страницами. "
+    "Поставь галочку <b>contrast</b>, выбери <b>Slice</b> и нажми <b>Go</b>. Из обычной Страницы получатся "
+    "три стрипа сверху вниз: <code>page_100 0.png</code>, <code>page_100 1.png</code>, "
+    "<code>page_100 2.png</code>. Из воскресной — один, с тем же именем.</p>"
+    "<p><b>3. Датируй.</b> Поменяй папку на ту, где лежат нарезанные стрипы (обычно это <b>result</b>). "
+    "В поле <b>Date</b> впиши дату первого стрипа, например <code>1963-04-08</code>, выбери <b>Date</b> "
+    "и нажми <b>Go</b>. Стрипы по очереди получат имена <code>pe1963-04-08.png</code>, "
+    "<code>pe1963-04-09.png</code> и дальше, каждый следующий на день позже. По такому имени вёрстка "
+    "сама находит Перевод стрипа.</p>"
+    "<p style='color:#b00020'><b>Внимание:</b> Date берёт файлы по алфавиту имён, а не по номерам: "
+    "<code>page_100</code> окажется раньше <code>page_99</code>, а файлы на <code>w</code> — после всех "
+    "остальных. Перед датировкой проверь, что по алфавиту стрипы стоят в том же порядке, что и по датам, "
+    "иначе даты съедут. Датированные стрипы ложатся в result рядом с нарезанными.</p>"
+
+    "<h3>Другие случаи</h3>"
+    "<p>• <b>Только контраст:</b> contrast и <b>Nothing</b>. Картинка сохранится как есть, только "
+    "контрастнее (и в PNG, даже если была JPG).<br>"
+    "• <b>Один файл:</b> переключи <b>Folder</b> на <b>File</b> — те же операции сделаются для одного "
+    "файла. Основной режим — Folder.<br>"
+    "• <b>Квадрат (Square):</b> ежедневный стрип перекладывается в два ряда: левая половина сверху, "
+    "правая под ней. Работает правильно далеко не со всеми стрипами, поэтому всегда проверяй результат.</p>"
+
+    "<h3>Что значат поля</h3>"
+    "<p>• <b>Folder / File</b> — обработать все картинки папки (без вложенных папок) или один файл.<br>"
+    "• <b>contrast</b> — светлый фон скана становится белым, тёмные линии — чёрными.<br>"
+    "• <b>Date</b> — дата первого стрипа для операции Date, в виде ГГГГ-ММ-ДД.<br>"
+    "• <b>Output zone</b> — сюда пишутся ошибки. Если всё прошло хорошо, она остаётся пустой.</p>"
+)
+
+
+def multitool_guide_dialog(parent) -> QDialog:
+    """Окно руководства по Multi tool (показывает его `show_multitool_guide`)."""
+    dlg = QDialog(parent)
+    dlg.setWindowTitle("Как работает Multi tool")
+    dlg.resize(760, 640)
+    dlg.setStyleSheet("QDialog { background-color: white; } "
+                      "QTextBrowser { color: #111; font-size: 13px; border: none; }")
+    v = QVBoxLayout(dlg)
+    text = QTextBrowser()
+    text.setHtml(MULTITOOL_GUIDE_HTML)
+    v.addWidget(text)
+    btn_close = QPushButton("Понятно!")
+    btn_close.setFixedWidth(180)
+    btn_close.clicked.connect(dlg.accept)
+    btn_row = QHBoxLayout()
+    btn_row.addStretch()
+    btn_row.addWidget(btn_close)
+    v.addLayout(btn_row)
+    return dlg
+
+
+def show_multitool_guide(parent):
+    multitool_guide_dialog(parent).exec()
 
 
 def show_guide(parent):

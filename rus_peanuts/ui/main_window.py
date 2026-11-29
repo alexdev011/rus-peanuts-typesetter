@@ -251,7 +251,8 @@ class MainWindow(QMainWindow):
         fonts_menu.addAction("Открыть папку шрифтов", self.open_fonts_folder)
 
         help_menu = self.menuBar().addMenu("Справка")
-        help_menu.addAction("Руководство", self.show_guide)
+        help_menu.addAction("Руководство: вёрстка", self.show_guide)
+        help_menu.addAction("Руководство: Multi tool", lambda: dialogs.show_multitool_guide(self))
         help_menu.addAction("О нас", self.show_about)
 
     def init_fixed_logo(self):
