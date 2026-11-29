@@ -1,14 +1,15 @@
 """Главное окно: вкладка вёрстки (холст + панель кнопок) и вкладка Multi tool."""
 import os
 
-from PyQt6.QtCore import QProcess, QRectF, Qt, QUrl
-from PyQt6.QtGui import QDesktopServices, QFont, QIcon, QKeySequence, QPainter, QShortcut
-from PyQt6.QtWidgets import (
+from qtpy.QtCore import QProcess, QRectF, Qt, QUrl
+from qtpy.QtGui import QDesktopServices, QFont, QIcon, QKeySequence, QPainter, QShortcut
+from qtpy.QtWidgets import (
     QApplication, QButtonGroup, QComboBox, QFileDialog, QGraphicsScene, QHBoxLayout, QInputDialog, QLabel,
     QListWidget, QMainWindow, QMenu, QMessageBox, QPushButton, QSizePolicy, QSpinBox, QSplitter, QTabWidget,
     QVBoxLayout, QWidget,
 )
 
+from rus_peanuts import publishing
 from rus_peanuts.export import psd
 from rus_peanuts.export.png import export_png
 from rus_peanuts.typesetting import analysis, project, translation
@@ -24,10 +25,18 @@ from rus_peanuts.typesetting.graphics import to_qpixmap
 from .block_item import BlockItem
 from .canvas import DEFAULT_BRUSH, StripCanvasView
 from .multitool_tab import MultiToolQtTab
+from .qt_setup import add_action
 
 
 cv2_to_qpixmap = to_qpixmap
 RECENT_FONTS = 5  # сколько недавних шрифтов показывать вверху списка
+
+
+def result_path(filename: str = "") -> str:
+    """Путь в папке result — той же, куда пишет Multi tool. Окна сохранения открываются в ней."""
+    folder = os.path.abspath(publishing.RESULT_DIR)
+    os.makedirs(folder, exist_ok=True)
+    return os.path.join(folder, filename) if filename else folder
 
 
 class MainWindow(QMainWindow):
@@ -222,10 +231,10 @@ class MainWindow(QMainWindow):
         menu.addAction("Открыть папку стрипов (Пачку)…", self.open_folder_dialog)
         menu.addAction("Загрузить файл перевода (.txt)…", self.open_txt_dialog)
         menu.addSeparator()
-        self.act_open_project = menu.addAction("Открыть проект…", QKeySequence("Ctrl+O"), self.open_project_dialog)
-        self.act_save_project = menu.addAction("Сохранить проект…", QKeySequence("Ctrl+S"), self.save_project)
+        self.act_open_project = add_action(menu, "Открыть проект…", self.open_project_dialog, "Ctrl+O")
+        self.act_save_project = add_action(menu, "Сохранить проект…", self.save_project, "Ctrl+S")
         menu.addSeparator()
-        self.act_save_png = menu.addAction("Сохранить PNG…", QKeySequence("Ctrl+Shift+S"), self.save_result)
+        self.act_save_png = add_action(menu, "Сохранить PNG…", self.save_result, "Ctrl+Shift+S")
         self.act_export_psd = menu.addAction("Экспорт в PSD (через Фотошоп)…", self.export_psd)
         self.act_export_psd.setStatusTip("PSD с настоящими текстовыми слоями — его соберёт Фотошоп")
         menu.addSeparator()
@@ -233,9 +242,9 @@ class MainWindow(QMainWindow):
         self.act_save_all.setEnabled(False)
 
         view = self.menuBar().addMenu("Вид")
-        view.addAction("Вписать стрип в окно", QKeySequence("Ctrl+0"), self.view.fit)
-        view.addAction("Крупнее", QKeySequence("Ctrl+="), lambda: self.view.zoom(1.25))
-        view.addAction("Мельче", QKeySequence("Ctrl+-"), lambda: self.view.zoom(0.8))
+        add_action(view, "Вписать стрип в окно", self.view.fit, "Ctrl+0")
+        add_action(view, "Крупнее", lambda: self.view.zoom(1.25), "Ctrl+=")
+        add_action(view, "Мельче", lambda: self.view.zoom(0.8), "Ctrl+-")
 
         fonts_menu = self.menuBar().addMenu("Шрифты")
         self.act_add_fonts = fonts_menu.addAction("Добавить шрифты…", self.add_fonts_dialog)
@@ -644,7 +653,7 @@ class MainWindow(QMainWindow):
         if self.document.image is None:
             return
         self.scene.clearSelection()
-        out, _ = QFileDialog.getSaveFileName(self, "Сохранить", self.strip_name + ".png", "PNG (*.png)")
+        out, _ = QFileDialog.getSaveFileName(self, "Сохранить", result_path(self.strip_name + ".png"), "PNG (*.png)")
         if out:
             export_png(self.document, self.typography, out)
             self._mark_saved()
@@ -675,7 +684,7 @@ class MainWindow(QMainWindow):
     def save_project(self):
         if self.document.analysis is None:
             return
-        out, _ = QFileDialog.getSaveFileName(self, "Сохранить проект", self.strip_name + project.EXTENSION,
+        out, _ = QFileDialog.getSaveFileName(self, "Сохранить проект", result_path(self.strip_name + project.EXTENSION),
                                              f"Проект RUS PEANUTS (*{project.EXTENSION})")
         if not out:
             return
@@ -772,12 +781,8 @@ class MainWindow(QMainWindow):
     def save_all(self):
         if self.batch is None:
             return
-        default = self.batch.folder / "result"
-        default.mkdir(exist_ok=True)
-        out = QFileDialog.getExistingDirectory(self, "Куда сохранить Пачку", str(default))
+        out = QFileDialog.getExistingDirectory(self, "Куда сохранить Пачку", result_path())
         if not out:
-            if not any(default.iterdir()):
-                default.rmdir()
             return
         self.scene.clearSelection()
 
@@ -829,7 +834,8 @@ class MainWindow(QMainWindow):
     def export_psd(self):
         if self.document.image is None or self.psd_process is not None:
             return
-        out, _ = QFileDialog.getSaveFileName(self, "Экспорт в PSD", self.strip_name + ".psd", "Photoshop (*.psd)")
+        out, _ = QFileDialog.getSaveFileName(self, "Экспорт в PSD", result_path(self.strip_name + ".psd"),
+                                             "Photoshop (*.psd)")
         if not out:
             return
         self.scene.clearSelection()

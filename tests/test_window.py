@@ -2,16 +2,17 @@
 from pathlib import Path
 
 import pytest
-from PyQt6.QtCore import Qt
-from PyQt6.QtTest import QTest
+from qtpy.QtCore import Qt
+from qtpy.QtTest import QTest
 
-from conftest import block_state, fixture_path
+from conftest import block_state, fixture_path, qt6_metrics
 
 DATA = Path(__file__).parent / "data"
 
 
 # ----------------------------------------------------------------- эталоны
 
+@qt6_metrics
 @pytest.mark.parametrize("strip, translation", [
     ("pe1963-04-08", DATA / "pe1963-04-08.txt"),
     ("pe1963-04-13", None),  # перевод вытащен из PSD команды
@@ -37,6 +38,24 @@ def test_status_after_image_only(typesetter):
     assert ts.items == []
     assert ts.win.lbl_status.text() == "Стрип очищен! Найдено баблов: 4, звуков: 0."
 
+
+
+def test_save_dialogs_open_in_the_multitool_result_folder(typesetter, tmp_path, monkeypatch):
+    """PNG, Проект и PSD предлагаются в ту же папку result, куда пишет Multi tool."""
+    from rus_peanuts.ui import main_window
+
+    monkeypatch.chdir(tmp_path)
+    asked = []
+    monkeypatch.setattr(main_window.QFileDialog, "getSaveFileName",
+                        staticmethod(lambda parent, title, path, *a: asked.append(path) or ("", "")))
+    ts = typesetter.load_image(fixture_path("strips", "pe1963-04-08.png"))
+    ts.win.save_result()
+    ts.win.save_project()
+    ts.win.export_psd()
+    result = tmp_path / "result"
+    assert [Path(p) for p in asked] == [result / "pe1963-04-08.png", result / "pe1963-04-08.rpeanuts",
+                                        result / "pe1963-04-08.psd"]
+    assert result.is_dir()
 
 def test_translation_loaded_before_image_is_applied_when_image_arrives(typography, typesetter):
     from conftest import Typesetter
@@ -246,13 +265,13 @@ def test_undo_button_undoes_and_restores_selection(loaded):
 
 def drag(view, button, scene_points):
     """Штрих мышью по холсту через точки стрипа."""
-    from PyQt6.QtCore import QEvent, QPointF
-    from PyQt6.QtGui import QMouseEvent
-    from PyQt6.QtWidgets import QApplication
+    from qtpy.QtCore import QEvent, QPointF
+    from qtpy.QtGui import QMouseEvent
+    from qtpy.QtWidgets import QApplication
 
     def send(kind, pt, buttons):
         pos = QPointF(view.mapFromScene(QPointF(*pt)))
-        ev = QMouseEvent(kind, pos, view.viewport().mapToGlobal(pos), button, buttons,
+        ev = QMouseEvent(kind, pos, QPointF(view.viewport().mapToGlobal(pos.toPoint())), button, buttons,
                          Qt.KeyboardModifier.NoModifier)
         QApplication.sendEvent(view.viewport(), ev)
 
