@@ -5,11 +5,17 @@
 масштабирование может отличаться на 1 уровень яркости в единичных пикселях —
 это проверяет test_acomics_size (см. docs/adr/0001-drop-imagemagick.md).
 """
+import os
 import shutil
 
 import pytest
 
 from conftest import fixture_path
+
+
+def done(n):
+    """Итог в Output zone после удачного запуска (папка result — в текущей папке теста)."""
+    return f"Готово. Сохранено файлов: {n} (папка {os.path.abspath('result')})"
 
 
 def summary(golden_obj, results):
@@ -28,7 +34,7 @@ def summary(golden_obj, results):
 ], ids=["daily", "daily-sfx", "daily-contrast", "sunday"])
 def test_slice_matches_golden(multitool, golden, page, contrast):
     mt = multitool.run(fixture_path("pages", page), "slice", contrast=contrast)
-    assert mt.logs == []
+    assert mt.logs == [done(1 if page.startswith("w") else 3)]
     g = golden()
     g.check(summary(g, mt.results()))
 
@@ -50,7 +56,7 @@ def test_slice_whole_folder(multitool, tmp_path):
     shutil.copy(fixture_path("pages", "wpage_101.png"), src)
     (src / "notes.txt").write_text("не картинка")
     mt = multitool.run(src, "slice", folder=True)
-    assert mt.logs == []
+    assert mt.logs == [done(4)]
     assert sorted(mt.results()) == ["page_100 0.png", "page_100 1.png", "page_100 2.png", "wpage_101.png"]
 
 
@@ -58,7 +64,7 @@ def test_slice_whole_folder(multitool, tmp_path):
 
 def test_square_matches_golden(multitool, golden):
     mt = multitool.run(fixture_path("strips", "pe1963-04-08.png"), "square")
-    assert mt.logs == []
+    assert mt.logs == [done(1)]
     g = golden()
     g.check(summary(g, mt.results()))
 
@@ -106,21 +112,33 @@ def test_dating_assigns_consecutive_dates_across_new_year(multitool, tmp_path):
     for i, d in enumerate((8, 9, 10)):
         shutil.copy(fixture_path("strips", f"pe1963-04-{d:02d}.png"), src / f"strip_{i}.png")
     mt = multitool.run(src, "date", folder=True, date="1963-12-30")
-    assert mt.logs == []
+    assert mt.logs == [done(3)]
     assert sorted(mt.results()) == ["pe1963-12-30.png", "pe1963-12-31.png", "pe1964-01-01.png"]
 
 
-def test_dating_follows_alphabetical_file_order(multitool, tmp_path):
-    """ХАРАКТЕРИЗАЦИЯ: порядок — по имени файла как строке, поэтому 10.png идёт раньше 2.png."""
+def dated_order(multitool, tmp_path, names):
+    """Датирует папку картинок с такими именами; результат — имена в порядке дат."""
     import cv2
+    import numpy as np
 
     src = tmp_path / "in"
     src.mkdir()
-    for name, width in (("1.png", 10), ("2.png", 20), ("10.png", 30)):
-        cv2.imwrite(str(src / name), 255 * __import__("numpy").ones((5, width, 3), "uint8"))
+    for width, name in enumerate(names, start=1):          # ширина картинки помечает исходный файл
+        cv2.imwrite(str(src / name), 255 * np.ones((5, width, 3), "uint8"))
     mt = multitool.run(src, "date", folder=True, date="1963-01-01")
-    widths = {name: img.shape[1] for name, img in mt.results().items()}
-    assert widths == {"pe1963-01-01.png": 10, "pe1963-01-02.png": 30, "pe1963-01-03.png": 20}
+    by_date = sorted(mt.results().items())
+    return [names[img.shape[1] - 1] for _, img in by_date]
+
+
+def test_dating_follows_numbers_in_file_names(multitool, tmp_path):
+    assert dated_order(multitool, tmp_path, ["10.png", "2.png", "1.png"]) == ["1.png", "2.png", "10.png"]
+
+
+def test_dating_puts_the_sunday_strip_in_its_place(multitool, tmp_path):
+    """Нарезанные Страницы page_99, page_100 и воскресная wpage_101: w не уводит её в конец."""
+    names = ["page_99 0.png", "page_99 1.png", "page_99 2.png",
+             "page_100 0.png", "page_100 1.png", "page_100 2.png", "wpage_101.png", "page_102 0.png"]
+    assert dated_order(multitool, tmp_path, list(reversed(names))) == names
 
 
 # ------------------------------------------------------------ Лист проверки
@@ -164,6 +182,22 @@ def test_errors_go_to_log_not_exceptions(multitool, tmp_path):
     assert len(multitool.logs) == 1
 
 
+def test_log_says_how_many_files_were_saved_before_an_error(multitool, tmp_path):
+    src = tmp_path / "in"
+    src.mkdir()
+    shutil.copy(fixture_path("strips", "pe1963-04-08.png"), src / "a.png")
+    (src / "b.png").write_bytes(b"not an image")
+    multitool.run(src, "nothing", folder=True)
+    assert len(multitool.logs) == 2
+    assert multitool.logs[1] == f"До ошибки сохранено файлов: 1 (папка {os.path.abspath('result')})"
+
+
+def test_folder_without_pictures_is_reported(multitool, tmp_path):
+    (tmp_path / "in").mkdir()
+    multitool.run(tmp_path / "in", "slice", folder=True)
+    assert multitool.logs == ["В папке нет картинок (PNG, JPG, GIF) — сохранять нечего."]
+
+
 # ------------------------------------------------------- вкладка в окне
 
 def test_go_button_runs_selected_operation(typesetter, multitool):
@@ -172,7 +206,7 @@ def test_go_button_runs_selected_operation(typesetter, multitool):
     tab.edit_path.setText(str(fixture_path("strips", "pe1963-04-08.png")).replace("\\", "/"))
     next(rb for rb, op in tab.op_radios.items() if op == "square").setChecked(True)
     tab.btn_go.click()
-    assert tab.output_box.toPlainText() == ""
+    assert tab.output_box.toPlainText() == done(1)
     assert [img.shape for img in multitool.results().values()] == [(958, 1103)]
 
 

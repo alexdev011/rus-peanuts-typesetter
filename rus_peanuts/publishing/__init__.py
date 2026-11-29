@@ -3,6 +3,7 @@
 Единственная точка входа для интерфейса — `run()`.
 """
 import os
+import re
 
 from . import dating, pages
 from .raster import Picture, load, save
@@ -34,27 +35,45 @@ def visible_operations() -> dict:
 _NEEDS_PIXELS = {"slice", "date", "square", "acomics", "nothing"}
 
 
+def file_order(name: str):
+    """Порядок файлов папки — порядок стрипов для Датировки.
+
+    Числа сравниваются как числа (page_99 раньше page_100), а буква w в начале имени
+    воскресной Страницы не учитывается: wpage_101 встаёт между page_100 и page_102.
+    """
+    stem = name[1:] if name.startswith("w") else name
+    return [int(part) if part.isdigit() else part.lower() for part in re.split(r"(\d+)", stem)], name
+
+
 def run(path: str, operation: str, *, folder: bool, contrast: bool, date: str, log,
         result_dir: str = RESULT_DIR) -> None:
     """Выполняет операцию над файлом или над всеми картинками папки.
 
-    Результаты пишутся в `result_dir`, сообщения — через `log(str)`.
-    Ошибка не выбрасывается наружу: она уходит в лог и прерывает пачку.
-    Если путь начинается с цифры, он считается датой стрипа (для «validate»).
+    Результаты пишутся в `result_dir`, сообщения — через `log(str)`: в конце — сколько
+    файлов сохранено и куда. Ошибка не выбрасывается наружу: она уходит в лог и прерывает
+    пачку. Если путь начинается с цифры, он считается датой стрипа (для «validate»).
     """
     os.makedirs(result_dir, exist_ok=True)
     job = _Job(operation, contrast, date, log, result_dir)
+    where = os.path.abspath(result_dir)
     try:
         if path[:1].isdigit():
             job.process(path, None)
         elif folder:
-            for name in sorted(os.listdir(path)):
+            for name in sorted(os.listdir(path), key=file_order):
                 if name.endswith(IMAGE_SUFFIXES):
                     job.process(name, path + "/" + name)
         else:
             job.process(path.split("/")[-1], path)
     except Exception as e:  # noqa: BLE001 — так было в Multi tool: всё в лог
         log(str(e))
+        if job.saved:
+            log(f"До ошибки сохранено файлов: {job.saved} (папка {where})")
+        return
+    if job.saved:
+        log(f"Готово. Сохранено файлов: {job.saved} (папка {where})")
+    elif folder and operation in _NEEDS_PIXELS:
+        log("В папке нет картинок (PNG, JPG, GIF) — сохранять нечего.")
 
 
 class _Job:
@@ -64,6 +83,7 @@ class _Job:
         self.date = date  # меняется по ходу Датировки
         self.log = log
         self.result_dir = result_dir
+        self.saved = 0  # сколько файлов уже записано в result_dir
 
     def process(self, file_name: str, file_path):
         picture = None
@@ -110,3 +130,4 @@ class _Job:
     def _save(self, picture: Picture, file_name: str, index=None):
         stem = file_name[:-4] + (f" {index}" if index is not None else "")
         save(picture, os.path.join(self.result_dir, stem + ".png"))
+        self.saved += 1
