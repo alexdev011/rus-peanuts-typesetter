@@ -213,6 +213,19 @@ def test_history_keeps_last_40_states(loaded):
     assert loaded.history_size == 40
 
 
+def test_saved_state_and_later_edits(loaded):
+    assert not loaded.dirty
+    loaded.checkpoint()
+    assert loaded.dirty
+    exported = loaded.version                       # долгое сохранение (PSD) началось здесь
+    loaded.checkpoint()                             # а правка случилась, пока оно шло
+    loaded.mark_saved(exported)
+    assert loaded.dirty                             # последняя правка не сохранена
+    loaded.mark_saved()
+    loaded.mark_saved(exported)                     # опоздавшее старое сохранение не отменяет новое
+    assert not loaded.dirty
+
+
 def test_dropped_checkpoint_is_forgotten(loaded):
     loaded.checkpoint()
     loaded.drop_checkpoint()

@@ -317,19 +317,30 @@ class MainWindow(QMainWindow):
             event.acceptProposedAction()
 
     def dropEvent(self, event):
-        for url in event.mimeData().urls():
-            path = url.toLocalFile()
-            ext = os.path.splitext(path)[1].lower()
+        def ext(path):
+            return os.path.splitext(path)[1].lower()
+
+        def opens_new_work(path):
+            return os.path.isdir(path) or ext(path) in IMAGE_EXTENSIONS or ext(path) == project.EXTENSION
+
+        # Сначала стрип, папка или проект: если пользователь передумает закрывать несохранённое,
+        # Перевод из того же перетаскивания не должен лечь на старый стрип
+        paths = sorted((url.toLocalFile() for url in event.mimeData().urls()), key=lambda p: not opens_new_work(p))
+        for path in paths:
             if os.path.isdir(path):
-                self.open_folder(path)
-            elif ext in IMAGE_EXTENSIONS:
-                self.load_image(path)
-            elif ext == ".txt":
-                self.load_txt(path)
-            elif ext == project.EXTENSION:
-                self.load_project(path)
-            elif ext in FONT_EXTENSIONS:
-                self.add_fonts([path])
+                opened = self.open_folder(path)
+            elif ext(path) in IMAGE_EXTENSIONS:
+                opened = self.load_image(path)
+            elif ext(path) == project.EXTENSION:
+                opened = self.load_project(path)
+            elif ext(path) == ".txt":
+                opened = self.load_txt(path)
+            elif ext(path) in FONT_EXTENSIONS:
+                opened = self.add_fonts([path])
+            else:
+                opened = None
+            if opened is False:
+                return
 
     def open_image_dialog(self):
         f, _ = QFileDialog.getOpenFileName(self, "Выбрать стрип", "", "Изображения (*.png *.jpg *.jpeg)")
@@ -370,12 +381,13 @@ class MainWindow(QMainWindow):
         return lines
 
     def load_image(self, path):
-        if not self._leave_batch():
-            return
+        """False — пользователь не стал закрывать несохранённое."""
+        if not self._leave_current():
+            return False
         img = analysis.load_image(path)
         if img is None:
             QMessageBox.critical(self, "Ошибка", "Не удалось открыть изображение.")
-            return
+            return None
         # Перевод перечитывается с диска: если файл поправили, подхватятся изменения
         tf = translation.read(self.current_txt_path) if self.current_txt_path else None
         self.document = Document(self.typography)
@@ -667,8 +679,9 @@ class MainWindow(QMainWindow):
             self.load_project(f)
 
     def load_project(self, path):
-        if not self._leave_batch():
-            return
+        """False — пользователь не стал закрывать несохранённое."""
+        if not self._leave_current():
+            return False
         try:
             doc = project.load(path, self.typography)
         except (project.ProjectError, OSError) as e:
@@ -696,17 +709,26 @@ class MainWindow(QMainWindow):
         self._mark_saved()
         self.lbl_status.setText(f"Проект сохранён: {os.path.basename(out)}")
 
-    def _mark_saved(self):
-        self.document.mark_saved()
-        if self.batch is not None:
-            self.batch.strips[self.batch_index].saved = True
+    def _current_strip(self):
+        """Стрип Пачки, который сейчас на экране (None — Пачки нет)."""
+        return self.batch.strips[self.batch_index] if self.batch is not None and self.batch_index >= 0 else None
+
+    def _mark_saved(self, doc=None, version=None, strip=None):
+        """Отметить сохранение. Без аргументов — текущий стрип сейчас; PSD собирается долго,
+        поэтому он передаёт Документ, его состояние на начало экспорта и стрип Пачки."""
+        if doc is None:
+            doc, strip = self.document, self._current_strip()
+        doc.mark_saved(version)
+        if strip is not None:
+            strip.saved = True
         self.refresh_strip_list()
 
     # ---------------------------------------------------------------- Пачка
 
     def open_folder(self, folder):
-        if not self._leave_batch():
-            return
+        """False — пользователь не стал закрывать несохранённое."""
+        if not self._leave_current():
+            return False
         batch = Batch(folder, self.typography, self.current_txt_path)
         if not batch.strips:
             QMessageBox.warning(self, "Пачка", "В папке нет стрипов (PNG, JPG).")
@@ -800,27 +822,33 @@ class MainWindow(QMainWindow):
         else:
             QMessageBox.information(self, "Пачка", text)
 
-    def _leave_batch(self) -> bool:
-        """Закрыть Пачку (спросив про несохранённые стрипы). False — пользователь передумал."""
-        if self.batch is None:
-            return True
+    def _leave_current(self) -> bool:
+        """Закрыть текущий стрип или Пачку, спросив про несохранённое. False — пользователь передумал."""
         if not self._confirm_unsaved():
             return False
-        self.batch = None
-        self.batch_index = -1
-        self.batch_problems = None
-        self.batch_panel.hide()
-        self.act_save_all.setEnabled(False)
+        if self.batch is not None:
+            self.batch = None
+            self.batch_index = -1
+            self.batch_problems = None
+            self.batch_panel.hide()
+            self.act_save_all.setEnabled(False)
         return True
 
     def _confirm_unsaved(self) -> bool:
-        unsaved = self.batch.unsaved() if self.batch is not None else []
-        if not unsaved:
+        """Спросить, можно ли бросить несохранённые правки. True — можно (или бросать нечего)."""
+        if self.batch is not None:
+            unsaved = self.batch.unsaved()
+            if not unsaved:
+                return True
+            names = ", ".join(s.name for s in unsaved[:5]) + (" …" if len(unsaved) > 5 else "")
+            title = "Несохранённые стрипы"
+            text = f"В Пачке есть несохранённые правки ({len(unsaved)}): {names}."
+        elif self.document.dirty:
+            title = "Несохранённый стрип"
+            text = f"В стрипе {self.strip_name} есть несохранённые правки."
+        else:
             return True
-        names = ", ".join(s.name for s in unsaved[:5]) + (" …" if len(unsaved) > 5 else "")
-        answer = QMessageBox.question(
-            self, "Несохранённые стрипы",
-            f"В Пачке есть несохранённые правки ({len(unsaved)}): {names}.\nЗакрыть без сохранения?")
+        answer = QMessageBox.question(self, title, text + "\nЗакрыть без сохранения?")
         return answer == QMessageBox.StandardButton.Yes
 
     def closeEvent(self, event):
@@ -845,15 +873,19 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Ошибка", f"Не удалось подготовить PSD:\n{e}")
             return
         cmd = psd.photoshop_command(job)
+        # пока Фотошоп работает, стрип можно править дальше и даже сменить: сохранённым
+        # считается то состояние, которое ушло в PSD
+        saved = (self.document, self.document.version, self._current_strip())
         proc = QProcess(self)
-        proc.finished.connect(lambda *_: self._psd_finished(job))
-        proc.errorOccurred.connect(lambda *_: self._psd_finished(job))
+        proc.finished.connect(lambda *_: self._psd_finished(job, saved))
+        proc.errorOccurred.connect(lambda *_: self._psd_finished(job, saved))
         self.psd_process = proc
         self.act_export_psd.setEnabled(False)
         self.lbl_status.setText("Фотошоп собирает PSD… (первый запуск Фотошопа может занять минуту)")
         proc.start(cmd[0], cmd[1:])
 
-    def _psd_finished(self, job):
+    def _psd_finished(self, job, saved=None):
+        """`saved` — (Документ, его состояние на начало экспорта, стрип Пачки)."""
         if self.psd_process is None:
             return
         self.psd_process.deleteLater()
@@ -861,6 +893,8 @@ class MainWindow(QMainWindow):
         self.act_export_psd.setEnabled(True)
         ok, message = psd.result(job)
         if ok:
+            if saved is not None:
+                self._mark_saved(*saved)
             self.lbl_status.setText(f"PSD сохранён: {job.psd_path.name}")
             text = f"PSD сохранён:\n{job.psd_path}"
             if message:

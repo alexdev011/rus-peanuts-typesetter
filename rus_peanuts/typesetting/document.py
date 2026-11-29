@@ -114,8 +114,14 @@ class Document:
         """Есть правки, которые ещё не сохранены."""
         return self._edits != self._saved_at
 
-    def mark_saved(self) -> None:
-        self._saved_at = self._edits
+    @property
+    def version(self) -> int:
+        """Номер состояния: растёт с каждой правкой и отменой."""
+        return self._edits
+
+    def mark_saved(self, version: int | None = None) -> None:
+        """Сохранено текущее состояние или, если сохранение шло долго, состояние `version`."""
+        self._saved_at = self._edits if version is None else max(self._saved_at, version)
 
     # ------------------------------------------------------------ состояние
 

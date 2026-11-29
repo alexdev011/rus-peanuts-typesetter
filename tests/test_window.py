@@ -355,12 +355,92 @@ def test_no_painting_while_original_is_shown(loaded):
     assert win.can_paint
 
 
-def test_new_image_keeps_translation_and_clears_history(loaded):
+def test_new_image_keeps_translation_and_clears_history(loaded, monkeypatch):
+    from rus_peanuts.ui import main_window
+
     ts = loaded
     ts.win.checkpoint()
+    monkeypatch.setattr(main_window.QMessageBox, "question",        # «Закрыть без сохранения?» — да
+                        staticmethod(lambda *a, **k: main_window.QMessageBox.StandardButton.Yes))
     ts.load_image(fixture_path("strips", "pe1963-04-09.png"))
     assert not ts.doc.can_undo and not ts.win.btn_undo.isEnabled()
     assert len(ts.items) == 4
+
+
+# ------------------------------------------------- несохранённые правки
+
+@pytest.fixture
+def asked(monkeypatch):
+    """Вопрос «Закрыть без сохранения?»: `asked.answer` — что ответить, `asked.texts` — что спросили."""
+    from types import SimpleNamespace
+
+    from rus_peanuts.ui import main_window
+
+    state = SimpleNamespace(answer=main_window.QMessageBox.StandardButton.No, texts=[])
+
+    def question(parent, title, text, *a, **k):
+        state.texts.append(text)
+        return state.answer
+
+    monkeypatch.setattr(main_window.QMessageBox, "question", staticmethod(question))
+    return state
+
+
+def test_opening_another_strip_asks_about_unsaved_edits(loaded, asked):
+    from rus_peanuts.ui import main_window
+
+    ts = loaded
+    doc = ts.doc
+    ts.load_image(fixture_path("strips", "pe1963-04-09.png"))
+    assert asked.texts == ["В стрипе pe1963-04-08 есть несохранённые правки.\nЗакрыть без сохранения?"]
+    assert ts.doc is doc and ts.win.strip_name == "pe1963-04-08"          # передумали — стрип на месте
+    asked.answer = main_window.QMessageBox.StandardButton.Yes
+    ts.load_image(fixture_path("strips", "pe1963-04-09.png"))
+    assert ts.win.strip_name == "pe1963-04-09"
+
+
+def test_opening_a_project_or_folder_asks_too(loaded, asked, tmp_path):
+    ts = loaded
+    assert ts.win.load_project(str(tmp_path / "нет.rpeanuts")) is False
+    assert ts.win.open_folder(str(tmp_path)) is False
+    assert len(asked.texts) == 2 and ts.win.strip_name == "pe1963-04-08"
+
+
+def test_untouched_or_saved_strip_is_closed_without_asking(typesetter, asked, tmp_path, monkeypatch):
+    from rus_peanuts.ui import main_window
+
+    ts = typesetter.load_image(fixture_path("strips", "pe1963-04-08.png"))
+    ts.load_image(fixture_path("strips", "pe1963-04-09.png"))              # ничего не правили
+    ts.load_txt(DATA / "pe1963-04-08.txt")
+    monkeypatch.setattr(main_window.QFileDialog, "getSaveFileName",
+                        staticmethod(lambda *a, **k: (str(tmp_path / "out.png"), "")))
+    ts.win.save_result()
+    ts.load_image(fixture_path("strips", "pe1963-04-08.png"))              # всё сохранено
+    assert asked.texts == [] and ts.win.strip_name == "pe1963-04-08"
+
+
+def test_closing_the_window_with_an_unsaved_strip_can_be_cancelled(loaded, asked):
+    from qtpy.QtGui import QCloseEvent
+
+    event = QCloseEvent()
+    loaded.win.closeEvent(event)
+    assert not event.isAccepted() and len(asked.texts) == 1
+
+
+def test_cancelled_drop_leaves_the_strip_and_its_translation_alone(loaded, asked):
+    """Перетащили стрип вместе с Переводом и передумали: старый стрип не трогается вовсе."""
+    from types import SimpleNamespace
+
+    from qtpy.QtCore import QMimeData, QUrl
+
+    ts = loaded
+    before, txt = ts.snapshot(), ts.win.current_txt_path
+    mime = QMimeData()
+    mime.setUrls([QUrl.fromLocalFile(str(DATA / "pe1963-04-12_overflow.txt")),
+                  QUrl.fromLocalFile(str(fixture_path("strips", "pe1963-04-09.png")))])
+    ts.win.dropEvent(SimpleNamespace(mimeData=lambda: mime))
+    assert len(asked.texts) == 1
+    assert ts.snapshot() == before and ts.win.current_txt_path == txt and ts.win.strip_name == "pe1963-04-08"
 
 
 # --------------------------------------------------------- показ оригинала

@@ -192,9 +192,12 @@ def test_real_photoshop_builds_editable_text(loaded, tmp_path):
 
 # --------------------------------------------------------------- окно
 
-def test_window_psd_button_runs_job_and_reports(typesetter, tmp_path, monkeypatch):
-    """Кнопка «Экспорт в PSD»: готовит задание и ждёт процесс; вместо Фотошопа — заглушка."""
+@pytest.fixture
+def psd_window(typesetter, tmp_path, monkeypatch):
+    """Окно со стрипом и Переводом, где вместо Фотошопа — заглушка, которая сразу пишет PSD и журнал.
+    `shown` — тексты сообщений, `wait()` — дождаться конца экспорта."""
     import sys
+    from types import SimpleNamespace
 
     from qtpy.QtTest import QTest
     from rus_peanuts.ui import main_window
@@ -211,13 +214,34 @@ def test_window_psd_button_runs_job_and_reports(typesetter, tmp_path, monkeypatc
                 "Path(sys.argv[1]).write_text('OK', encoding='utf-8'); Path(sys.argv[2]).write_bytes(b'8BPS')")
         return [sys.executable, "-c", code, str(job.log), str(job.psd_path)]
 
+    def wait():
+        for _ in range(200):
+            if ts.win.psd_process is None:
+                break
+            QTest.qWait(50)
+
     monkeypatch.setattr(main_window.psd, "photoshop_command", fake_photoshop)
+    return SimpleNamespace(ts=ts, out=out, shown=shown, wait=wait)
+
+
+def test_window_psd_button_runs_job_and_reports(psd_window):
+    """Кнопка «Экспорт в PSD»: готовит задание и ждёт процесс; вместо Фотошопа — заглушка."""
+    ts = psd_window.ts
     ts.win.act_export_psd.trigger()
     assert not ts.win.act_export_psd.isEnabled()
-    for _ in range(200):
-        if ts.win.psd_process is None:
-            break
-        QTest.qWait(50)
+    psd_window.wait()
     assert ts.win.act_export_psd.isEnabled()
-    assert shown and str(out) in shown[0]
+    assert psd_window.shown and str(psd_window.out) in psd_window.shown[0]
     assert ts.win.lbl_status.text() == "PSD сохранён: out.psd"
+
+
+def test_psd_export_counts_as_saving_what_went_into_it(psd_window):
+    ts = psd_window.ts
+    assert ts.doc.dirty
+    ts.win.act_export_psd.trigger()
+    psd_window.wait()
+    assert not ts.doc.dirty
+    ts.win.act_export_psd.trigger()
+    ts.win.checkpoint()                      # правка, пока Фотошоп собирает PSD, в него не попала
+    psd_window.wait()
+    assert ts.doc.dirty
