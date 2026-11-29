@@ -4,13 +4,31 @@
 сохранённый файл выглядит ровно так же, как стрип на экране.
 """
 import math
+from dataclasses import dataclass
 
 import cv2
 from qtpy.QtCore import QPointF, QRectF, Qt
-from qtpy.QtGui import QBrush, QColor, QFontMetrics, QImage, QPainter, QPainterPath, QPen, QPixmap
+from qtpy.QtGui import QBrush, QColor, QFont, QFontMetricsF, QImage, QPainter, QPainterPath, QPen, QPixmap
 from qtpy.QtWidgets import QGraphicsScene, QGraphicsTextItem, QStyle, QStyleOptionGraphicsItem
 
-from .document import Document, TextBlock
+from .document import CharStyle, Document, TextBlock
+from .hyphenation import SOFT_HYPHEN
+
+
+@dataclass(frozen=True)
+class ArchedLetter:
+    """Буква изогнутого текста: что, каким стилем, где (центр буквы на базовой линии,
+    в координатах блока) и под каким углом рисовать."""
+    char: str
+    style: CharStyle
+    x: float
+    y: float
+    angle: float        # градусы, по касательной к дуге
+
+
+def _x(value) -> float:
+    """QTextLine.cursorToX в разных версиях PyQt отдаёт число или (число, позиция)."""
+    return value[0] if isinstance(value, tuple) else value
 
 
 def to_qpixmap(bgr) -> QPixmap:
@@ -20,7 +38,7 @@ def to_qpixmap(bgr) -> QPixmap:
 
 
 class BlockGraphic(QGraphicsTextItem):
-    """Текстовый блок на сцене: шрифт и вид из Typography, Изгиб — побуквенной отрисовкой."""
+    """Текстовый блок на сцене: стиль букв и вид из Typography, Изгиб — побуквенной отрисовкой."""
 
     def __init__(self, block: TextBlock, typography):
         super().__init__()
@@ -61,49 +79,78 @@ class BlockGraphic(QGraphicsTextItem):
         else:
             super().paint(painter, opt, widget)
 
-    def _paint_arched(self, painter):
-        """Каждая буква — на параболе, повёрнутая по касательной к ней."""
-        arch = self.block.arch
-        r = self.text_rect()
-        lines = self.toPlainText().splitlines() or [""]
-        fm = QFontMetrics(self.font())
-        line_h = fm.lineSpacing()
-        start_y = r.center().y() - line_h * len(lines) / 2.0 + fm.ascent()
-        pen_w = self.typography.bold_pen_width(self.block)
+    def _letter_font(self, style: CharStyle, cache: dict) -> tuple:
+        """(шрифт, метрики) буквы этого стиля — без межбуквенного интервала: место буквы
+        в строке и так считает Qt, а рисуется каждая буква отдельно."""
+        if style not in cache:
+            font = QFont(self.typography.qfont(style))
+            font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 0)
+            cache[style] = (font, QFontMetricsF(font))
+        return cache[style]
 
+    def arched_letters(self) -> list:
+        """Буквы изогнутого текста. Строки, переносы и место каждой буквы — из раскладки Qt
+        (так у букв может быть разный стиль), а дуга одна на весь блок, как деформация «Дуга»
+        в Фотошопе: парабола по самой длинной строке, её середина выше краёв на Изгиб
+        (ниже — при минусе); каждая буква повёрнута по касательной."""
+        arch, text = self.block.arch, self.toPlainText()
+        styles = self.block.char_styles()
+        if len(styles) != len(text):
+            styles = [self.block.base_style] * len(text)
+        lines = []                                      # (позиция блока Qt, начало слоя, строка Qt)
+        tb = self.document().begin()
+        while tb.isValid():
+            layout = tb.layout()
+            lines += [(tb.position(), layout.position(), layout.lineAt(k)) for k in range(layout.lineCount())]
+            tb = tb.next()
+        half_w = max([line.naturalTextWidth() / 2 for _, _, line in lines] + [1.0])
+        centre_x = self.text_rect().center().x()
+        cache, letters = {}, []
+        for block_pos, origin, line in lines:
+            base_y = origin.y() + line.y() + line.ascent()
+            first, last = line.textStart(), line.textStart() + line.textLength()
+            for local in range(first, last):
+                i = block_pos + local
+                ch = text[i]
+                if ch == SOFT_HYPHEN:
+                    if local != last - 1:
+                        continue                        # перенос не здесь — знака не видно
+                    ch = "-"
+                if ch.isspace():
+                    continue
+                _, metrics = self._letter_font(styles[i], cache)
+                mid = origin.x() + _x(line.cursorToX(local)) + metrics.horizontalAdvance(ch) / 2
+                t = (mid - centre_x) / half_w                         # -1 … 1 по самой длинной строке
+                letters.append(ArchedLetter(
+                    char=ch, style=styles[i], x=mid,
+                    y=base_y + arch * (t * t - 0.5),                 # при arch > 0 середина выше краёв
+                    angle=math.degrees(math.atan(2.0 * arch * t / half_w)),
+                ))
+        return letters
+
+    def _paint_arched(self, painter):
+        """Каждая буква — своим стилем на дуге, повёрнутая по касательной к ней."""
+        bold = self.block.bold
+        cache = {}
         painter.save()
-        painter.setFont(self.font())
         painter.setPen(QColor("black"))
-        for li, line in enumerate(lines):
-            if not line:
-                continue
-            char_widths = [fm.horizontalAdvance(ch) for ch in line]
-            total_w = sum(char_widths)
-            if total_w <= 0:
-                continue
-            half_w = max(1.0, total_w / 2.0)
-            cur_x = -half_w
-            base_y = start_y + li * line_h
-            cx_center = r.center().x()
-            for ch, cw in zip(line, char_widths):
-                char_mid_x = cur_x + cw / 2.0
-                t = char_mid_x / half_w                       # [-1, 1]
-                dy = arch * (t * t - 0.5)                     # при arch > 0 середина выше краёв
-                angle_deg = math.degrees(math.atan((2.0 * arch * t) / half_w))
-                painter.save()
-                painter.translate(cx_center + char_mid_x, base_y + dy)
-                painter.rotate(angle_deg)
-                if self.block.bold > 0:
-                    path = QPainterPath()
-                    path.addText(QPointF(-cw / 2.0, 0), self.font(), ch)
-                    painter.setPen(QPen(QColor("black"), pen_w, Qt.PenStyle.SolidLine,
-                                        Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
-                    painter.setBrush(QBrush(QColor("black")))
-                    painter.drawPath(path)
-                else:
-                    painter.drawText(QPointF(-cw / 2.0, 0), ch)
-                painter.restore()
-                cur_x += cw
+        painter.setBrush(QBrush(QColor("black")))
+        for letter in self.arched_letters():
+            font, metrics = self._letter_font(letter.style, cache)
+            half = metrics.horizontalAdvance(letter.char) / 2
+            painter.save()
+            painter.translate(letter.x, letter.y)
+            painter.rotate(letter.angle)
+            if bold > 0:
+                path = QPainterPath()
+                path.addText(QPointF(-half, 0), font, letter.char)
+                painter.setPen(QPen(QColor("black"), self.typography.pen_width(bold, letter.style.size),
+                                    Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+                painter.drawPath(path)
+            else:
+                painter.setFont(font)
+                painter.drawText(QPointF(-half, 0), letter.char)
+            painter.restore()
         painter.restore()
 
 
