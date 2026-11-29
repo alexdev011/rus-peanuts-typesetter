@@ -81,6 +81,50 @@ def test_styles_become_photoshop_effects(loaded):
     assert psd.text_layer(b, loaded.typography).warp == -100
 
 
+
+def loud_word(block, word="МНЕ", scale=1.5):
+    """Первое слово `word` блока — сплошным MP Manga, крупнее, выше и плотнее (как ударное слово)."""
+    start = block.text.index(word)
+    block.set_style(start, start + len(word), font="MPMangaFontBold-Bold", size=round(block.size * scale, 1),
+                    height=115, tracking=-20)
+    return block
+
+
+def test_uniform_block_sends_height_and_tracking_without_runs(loaded):
+    b = loaded.blocks[2]
+    b.set_style(height=120, tracking=-20)
+    layer = psd.text_layer(b, loaded.typography)
+    assert layer.runs == ()
+    assert (layer.vscale, layer.tracking) == (120, -20)
+    assert layer.size == round(b.size * 96 / 72, 2)          # кегль без высоты — высоту Фотошоп делает сам
+
+
+def test_letters_of_different_style_become_runs(loaded):
+    b = loud_word(loaded.blocks[0])
+    layer = psd.text_layer(b, loaded.typography)
+    runs = layer.runs
+    assert runs[0].start == 0 and runs[-1].end == len(layer.contents) + 1
+    assert all(a.end == b_.start for a, b_ in zip(runs, runs[1:]))
+    word = layer.contents.index("МНЕ")
+    loud = next(r for r in runs if r.start <= word < r.end)
+    assert (loud.start, loud.font, loud.vscale, loud.tracking) == (word, "MPMangaFontBold-Bold", 115, -20)
+    assert loud.size == round(b.char_styles()[b.text.index("МНЕ")].size * 96 / 72, 2)
+    assert {r.font for r in runs if not (r.start <= word < r.end)} == {"PeanutsRusbyme-Regular"}
+
+
+def test_line_with_a_bigger_word_gets_more_leading(loaded):
+    """Интерлиньяж — у каждой строки свой, как раскладка Qt: строка с крупным словом стоит ниже."""
+    b = loud_word(loaded.blocks[0], scale=2.5)
+    st = loaded.typography.set_text(b)
+    layer = psd.text_layer(b, loaded.typography)
+    lines = layer.contents.split("\r")
+    k = next(i for i, line in enumerate(lines) if "МНЕ" in line)
+    start_of = [sum(len(x) + 1 for x in lines[:i]) for i in range(len(lines))]
+    lead = {i: next(r.leading for r in layer.runs if r.start <= start_of[i] < r.end) for i in range(len(lines))}
+    assert lead[k] == round(st.lines[k].baseline_y - st.lines[k - 1].baseline_y, 2)
+    assert lead[k] > lead[k - 1]
+
+
 # ------------------------------------------------------------ задание и JSX
 
 def test_prepare_writes_job_folder(loaded, tmp_path):
@@ -173,6 +217,41 @@ def test_script_without_original_layer(node, loaded, tmp_path):
     assert "Оригинал" not in state["saved"]["stack"]
 
 
+
+def test_script_writes_letter_styles_in_points(node, loaded, tmp_path, monkeypatch):
+    """Куски стиля сценарий пишет через ActionManager; кегль и интерлиньяж — в пунктах документа."""
+    monkeypatch.setenv("MOCK_RESOLUTION", "144")
+    loud_word(loaded.blocks[0])
+    loaded.blocks[2].set_style(height=120, tracking=-20)
+    job = psd.prepare(loaded, loaded.typography, tmp_path / "out.psd", workdir=tmp_path / "job")
+    state = run_mock(node, job)
+    expected = psd.text_layer(loaded.blocks[0], loaded.typography)
+    assert [r["layer"] for r in state["runs"]] == [0]                  # только у блока с разными буквами
+    ranges = state["runs"][0]["ranges"]
+    assert [(r["from"], r["to"]) for r in ranges] == [(r.start, r.end) for r in expected.runs]
+    for got, exp in zip(ranges, expected.runs):
+        style = got["style"]
+        assert style["fontPostScriptName"] == exp.font
+        assert style["size"] == pytest.approx(exp.size / 2) and got["units"]["size"] == "#Pnt"
+        assert style["leading"] == pytest.approx(exp.leading / 2) and style["autoLeading"] is False
+        assert (style["verticalScale"], style["horizontalScale"], style["tracking"], style["syntheticItalic"]) == \
+            (exp.vscale, exp.hscale, exp.tracking, exp.italic)
+        assert "fontName" not in style and "impliedFontSize" not in style     # не перебьют наш шрифт и кегль
+    uniform = state["layers"][2]["text"]
+    assert (uniform["verticalScale"], uniform["tracking"]) == (120, -20)
+    assert job.log.read_text(encoding="utf-8").strip() == "OK"
+
+
+def test_script_warns_once_about_a_font_missing_in_windows(node, loaded, tmp_path, monkeypatch):
+    monkeypatch.setenv("MOCK_MISSING_FONTS", "MPMangaFontBold-Bold")
+    loud_word(loaded.blocks[0])
+    loud_word(loaded.blocks[1], word="МНЕ")
+    job = psd.prepare(loaded, loaded.typography, tmp_path / "out.psd", workdir=tmp_path / "job")
+    run_mock(node, job)
+    log = job.log.read_text(encoding="utf-8").splitlines()
+    assert log == ["WARN: font MPMangaFontBold-Bold: not installed", "OK"]
+
+
 # ------------------------------------------------------ настоящий Фотошоп
 
 @pytest.mark.skipif(os.environ.get("RUN_PHOTOSHOP") != "1",
@@ -180,14 +259,44 @@ def test_script_without_original_layer(node, loaded, tmp_path):
 def test_real_photoshop_builds_editable_text(loaded, tmp_path):
     from psd_tools import PSDImage
 
+    loud_word(loaded.blocks[0])
+    loaded.blocks[2].set_style(height=120, tracking=-20)
     ok, message, job = psd.export_psd(loaded, loaded.typography, tmp_path / "out.psd")
     assert ok, message
     layers = list(PSDImage.open(job.psd_path).descendants())
     texts = [la for la in layers if la.kind == "type"]
-    assert [la.text for la in texts] == [psd.text_layer(b, loaded.typography).contents for b in loaded.blocks]
-    assert {str(la.resource_dict["FontSet"][0]["Name"]).strip("'") for la in texts} == {"PeanutsRusbyme-Regular"}
+    expected = [psd.text_layer(b, loaded.typography) for b in loaded.blocks]
+    assert [la.text for la in texts] == [e.contents for e in expected]
+    # слои с одинаковыми буквами — одним Шрифтом; у первого (разные буквы) шрифты проверяются по кускам ниже
+    assert {str(la.resource_dict["FontSet"][0]["Name"]).strip("'") for la in texts[1:]} == {"PeanutsRusbyme-Regular"}
     original = next(la for la in layers if la.name == "Оригинал")
     assert not original.visible
+
+    # буквы разного стиля в одном слое: шрифт, кегль, высота, интервал и интерлиньяж каждого куска
+    runs = photoshop_runs(texts[0])
+    for exp in expected[0].runs:
+        got = next(r for r in runs if r["start"] <= exp.start < r["end"])
+        assert got["font"] == exp.font
+        assert got["size"] == pytest.approx(exp.size, abs=0.05)
+        assert got["vscale"] == pytest.approx(exp.vscale / 100, abs=0.001)
+        assert got["tracking"] == exp.tracking
+        assert got["leading"] == pytest.approx(exp.leading, abs=0.05)
+    uniform = photoshop_runs(texts[2])
+    assert {(round(r["vscale"], 3), r["tracking"]) for r in uniform} == {(1.2, -20)}
+
+
+def photoshop_runs(layer):
+    """Куски стиля текстового слоя PSD так, как их записал Фотошоп."""
+    engine = layer.engine_dict["StyleRun"]
+    fonts = [str(f["Name"]).strip("'") for f in layer.resource_dict["FontSet"]]
+    runs, pos = [], 0
+    for run, length in zip(engine["RunArray"], engine["RunLengthArray"]):
+        data = run["StyleSheet"]["StyleSheetData"]
+        runs.append({"start": pos, "end": pos + int(length), "font": fonts[int(data["Font"])],
+                     "size": float(data["FontSize"]), "vscale": float(data.get("VerticalScale", 1.0)),
+                     "tracking": int(data.get("Tracking", 0)), "leading": float(data.get("Leading", 0))})
+        pos += int(length)
+    return runs
 
 
 # --------------------------------------------------------------- окно

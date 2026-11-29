@@ -58,14 +58,16 @@ class SetLine:
     center_x: float
     baseline_y: float
     width: float        # ширина набранной строки
+    styles: tuple = ()  # CharStyle каждой буквы `text`
 
 
 @dataclass(frozen=True)
 class SetText:
-    """Разложенный текст блока: строки, кегль и интерлиньяж в пикселях стрипа."""
+    """Разложенный текст блока: строки, кегль большинства букв и интерлиньяж в пикселях стрипа."""
     lines: list
     size_px: float
     leading_px: float
+    px_per_pt: float = 96 / 72      # пикселей стрипа в пункте кегля
 
 
 class Typography:
@@ -172,34 +174,41 @@ class Typography:
         return probe.boundingRect()
 
     def set_text(self, block: TextBlock) -> SetText:
-        """Строки блока с точными переносами Qt — для экспорта в другие программы."""
+        """Строки блока с точными переносами Qt и стилем каждой буквы — для экспорта в другие программы."""
         probe = QGraphicsTextItem()
         probe.setPlainText(block.text)
         self.style(probe, block)
+        styles = block.char_styles()
+        if len(styles) != len(block.text):
+            styles = [block.base_style] * len(block.text)
         lines = []
         b = probe.document().begin()
         while b.isValid():
             layout, text, origin = b.layout(), b.text(), b.layout().position()
             for i in range(layout.lineCount()):
                 ln = layout.lineAt(i)
-                s = text[ln.textStart():ln.textStart() + ln.textLength()].rstrip(" ")
-                if s.endswith(SOFT_HYPHEN):
-                    s = s[:-1] + "-"
+                start = ln.textStart()
+                letters = list(zip(text[start:start + ln.textLength()],
+                                   styles[b.position() + start:b.position() + start + ln.textLength()]))
+                while letters and letters[-1][0] == " ":
+                    letters.pop()
+                if letters and letters[-1][0] == SOFT_HYPHEN:
+                    letters[-1] = ("-", letters[-1][1])     # перенос здесь — дефис его стилем
+                letters = [(c, st) for c, st in letters if c != SOFT_HYPHEN]
                 lines.append(SetLine(
-                    text=s.replace(SOFT_HYPHEN, ""),
+                    text="".join(c for c, _ in letters),
                     center_x=origin.x() + ln.naturalTextRect().center().x(),
                     baseline_y=origin.y() + ln.y() + ln.ascent(),
                     width=ln.naturalTextWidth(),
+                    styles=tuple(st for _, st in letters),
                 ))
             b = b.next()
-        font = probe.font()
-        screen = QGuiApplication.primaryScreen()
-        dpi = screen.logicalDotsPerInchY() if screen else 96.0
+        px_per_pt = _dpi() / 72.0
         if len(lines) > 1:
             leading = lines[1].baseline_y - lines[0].baseline_y
         else:
-            leading = QFontMetricsF(font).lineSpacing()
-        return SetText(lines=lines, size_px=font.pointSizeF() * dpi / 72.0, leading_px=leading)
+            leading = QFontMetricsF(probe.font()).lineSpacing()
+        return SetText(lines=lines, size_px=block.size * px_per_pt, leading_px=leading, px_per_pt=px_per_pt)
 
     def fit(self, line: Line, box) -> TextBlock:
         """Текстовый блок для строки Перевода, вписанный и отцентрованный в место на стрипе."""

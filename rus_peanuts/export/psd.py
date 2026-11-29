@@ -8,6 +8,12 @@
 оригинал для сверки, затем по текстовому слою на каждый Текстовый блок.
 Изгиб передаётся деформацией «Дуга», Жирность — обводкой слоя: в Фотошопе
 это выглядит близко к программе, но не пиксель в пиксель.
+
+Стиль букв (Шрифт, кегль, высота, ширина, интервал, курсив) Фотошоп получает
+так: блок с одинаковыми буквами — свойствами текстового слоя; блок с разными
+буквами — ещё и списком кусков (`runs`), который сценарий записывает через
+ActionManager (у DOM Фотошопа один стиль на слой). Тогда же каждая строка
+получает свой интерлиньяж: строка с крупным словом стоит ниже, как в программе.
 """
 import json
 import subprocess
@@ -17,7 +23,7 @@ from pathlib import Path
 
 import cv2
 
-from rus_peanuts.typesetting.document import Document, TextBlock
+from rus_peanuts.typesetting.document import CharStyle, Document, TextBlock
 
 ORIGINAL_LAYER = "Оригинал"
 LOG_OK = "OK"
@@ -32,10 +38,27 @@ class TextLayer:
     leading: float
     x: float          # опорная точка: центр базовой линии первой строки
     y: float
-    hscale: int       # растяжение, %
+    hscale: int       # ширина букв, %
     italic: bool
     stroke: int       # обводка слоя, px (0 — нет)
     warp: int         # деформация «Дуга», % (0 — нет)
+    vscale: int = 100     # высота букв, %
+    tracking: int = 0     # межбуквенный интервал, тысячные доли кегля
+    runs: tuple = ()      # куски разного стиля (TextRun) — только если буквы или строки разные
+
+
+@dataclass(frozen=True)
+class TextRun:
+    """Буквы contents[start:end] одного стиля с одним интерлиньяжем (в пикселях стрипа)."""
+    start: int
+    end: int          # у последнего куска — длина текста + 1: так Фотошоп считает конец абзаца
+    font: str
+    size: float
+    vscale: int
+    hscale: int
+    tracking: int
+    italic: bool
+    leading: float
 
 
 @dataclass(frozen=True)
@@ -56,18 +79,56 @@ def text_layer(block: TextBlock, typography) -> TextLayer:
         half = max([line.width for line in st.lines] + [2.0]) / 2
         warp = max(-100, min(100, round(100 * block.arch / half)))
     stroke = max(1, round(typography.bold_pen_width(block) / 2)) if block.bold > 0 else 0
+    contents = "\r".join(line.text for line in st.lines)
+    letters = _letters(st, block.base_style)
+    lead = letters[0][1] if letters else st.leading_px
+    style = letters[0][0] if letters else block.base_style
+    leads = [ld for _, ld in letters] or [lead]
+    uniform = len({s for s, _ in letters}) <= 1 and max(leads) - min(leads) < 0.05
     return TextLayer(
-        contents="\r".join(line.text for line in st.lines),
-        font=block.font,
-        size=round(st.size_px, 2),
-        leading=round(st.leading_px, 2),
+        contents=contents,
+        font=style.font,
+        size=round(style.size * st.px_per_pt, 2),
+        leading=round(lead, 2),
         x=round(block.x + (first.center_x if first else 0), 2),
         y=round(block.y + (first.baseline_y if first else 0), 2),
-        hscale=int(block.stretch),
-        italic=bool(block.italic),
+        hscale=int(style.stretch),
+        italic=bool(style.italic),
         stroke=stroke,
         warp=warp,
+        vscale=int(style.height),
+        tracking=int(style.tracking),
+        runs=() if uniform else _text_runs(letters, st.px_per_pt),
     )
+
+
+def _letters(st, base: CharStyle) -> list:
+    """(стиль, интерлиньяж) каждого знака текста слоя, включая \r между строками.
+    Интерлиньяж строки — расстояние от базовой линии предыдущей до её базовой линии;
+    у первой строки — как у второй (на её место он не влияет)."""
+    leadings = [b.baseline_y - a.baseline_y for a, b in zip(st.lines, st.lines[1:])]
+    leadings = [leadings[0] if leadings else st.leading_px] + leadings
+    letters = []
+    for k, line in enumerate(st.lines):
+        letters += [(s, leadings[k]) for s in line.styles]
+        if k < len(st.lines) - 1:
+            letters.append((line.styles[-1] if line.styles else base, leadings[k]))   # \r — стилем строки
+    return letters
+
+
+def _text_runs(letters, px_per_pt: float) -> tuple:
+    runs, start = [], 0
+    for i in range(1, len(letters) + 1):
+        if i == len(letters) or letters[i] != letters[start]:
+            s, lead = letters[start]
+            runs.append(TextRun(start=start, end=i, font=s.font, size=round(s.size * px_per_pt, 2),
+                                vscale=int(s.height), hscale=int(s.stretch), tracking=int(s.tracking),
+                                italic=bool(s.italic), leading=round(lead, 2)))
+            start = i
+    if runs:
+        last = runs[-1]
+        runs[-1] = TextRun(**{**last.__dict__, "end": last.end + 1})
+    return tuple(runs)
 
 
 def _write_png(bgr, path: Path) -> None:
@@ -201,6 +262,64 @@ JSX_TEMPLATE = r'''// Сгенерировано RUS PEANUTS: собирает P
         executeAction(charIDToTypeID("setd"), desc, DialogModes.NO);
     }
 
+    var warnedFonts = {};
+
+    // Шрифт установлен в Windows? Иначе Фотошоп подставит свой — предупредим один раз.
+    function checkFont(name) {
+        if (warnedFonts[name]) {
+            return;
+        }
+        try {
+            app.fonts.getByName(name);
+        } catch (e) {
+            warnedFonts[name] = true;
+            log("WARN: font " + name + ": not installed");
+        }
+    }
+
+    // Куски разного стиля одного слоя: у DOM Фотошопа стиль на весь слой, поэтому через ActionManager.
+    // Берём стиль слоя (цвет, кернинг, язык…) и в каждом куске меняем только своё.
+    function applyRuns(doc, runs) {
+        var s = stringIDToTypeID;
+        var target = new ActionReference();
+        target.putEnumerated(charIDToTypeID("Lyr "), charIDToTypeID("Ordn"), charIDToTypeID("Trgt"));
+        var textKey = executeActionGet(target).getObjectValue(s("textKey"));
+        var base = textKey.getList(s("textStyleRange")).getObjectValue(0).getObjectValue(s("textStyle"));
+        var toPt = 72 / doc.resolution;
+        // по этим ключам Фотошоп взял бы шрифт и размеры стиля слоя вместо наших
+        var stale = ["fontName", "fontStyleName", "impliedFontSize", "impliedLeading", "impliedBaselineShift"];
+        var list = new ActionList();
+        for (var i = 0; i < runs.length; i++) {
+            var r = runs[i];
+            checkFont(r.font);
+            var style = new ActionDescriptor();
+            style.fromStream(base.toStream());
+            for (var k = 0; k < stale.length; k++) {
+                if (style.hasKey(s(stale[k]))) {
+                    style.erase(s(stale[k]));
+                }
+            }
+            style.putString(s("fontPostScriptName"), r.font);
+            style.putUnitDouble(s("size"), charIDToTypeID("#Pnt"), r.size * toPt);
+            style.putDouble(s("verticalScale"), r.vscale);
+            style.putDouble(s("horizontalScale"), r.hscale);
+            style.putInteger(s("tracking"), r.tracking);
+            style.putBoolean(s("syntheticItalic"), r.italic);
+            style.putBoolean(s("autoLeading"), false);
+            style.putUnitDouble(s("leading"), charIDToTypeID("#Pnt"), r.leading * toPt);
+            var range = new ActionDescriptor();
+            range.putInteger(s("from"), r.start);
+            range.putInteger(s("to"), r.end);
+            range.putObject(s("textStyle"), s("textStyle"), style);
+            list.putObject(s("textStyleRange"), range);
+        }
+        textKey.putList(s("textStyleRange"), list);
+        var desc = new ActionDescriptor();
+        desc.putReference(charIDToTypeID("null"), target);
+        desc.putObject(charIDToTypeID("T   "), s("textLayer"), textKey);
+        executeAction(charIDToTypeID("setd"), desc, DialogModes.NO);
+    }
+
     function addText(doc, spec) {
         var layer = doc.artLayers.add();
         layer.kind = LayerKind.TEXT;
@@ -209,6 +328,7 @@ JSX_TEMPLATE = r'''// Сгенерировано RUS PEANUTS: собирает P
         try {
             t.font = spec.font;
         } catch (e) {
+            warnedFonts[spec.font] = true;
             log("WARN: font " + spec.font + ": " + e);
         }
         t.size = spec.size;
@@ -217,6 +337,8 @@ JSX_TEMPLATE = r'''// Сгенерировано RUS PEANUTS: собирает P
         t.color = black();
         t.justification = Justification.CENTER;
         t.horizontalScale = spec.hscale;
+        t.verticalScale = spec.vscale;
+        t.tracking = spec.tracking;
         t.fauxItalic = spec.italic;
         t.antiAliasMethod = AntiAlias.SMOOTH;
         if (spec.warp !== 0) {
@@ -225,6 +347,9 @@ JSX_TEMPLATE = r'''// Сгенерировано RUS PEANUTS: собирает P
             t.warpBend = spec.warp;
         }
         t.position = [spec.x, spec.y];
+        if (spec.runs.length > 0) {
+            applyRuns(doc, spec.runs);
+        }
         if (spec.stroke > 0) {
             addStroke(spec.stroke);
         }

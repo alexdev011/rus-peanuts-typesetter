@@ -4,7 +4,11 @@
 const fs = require("fs");
 const vm = require("vm");
 
-const state = { opened: [], closed: [], saved: null, layers: [], strokes: [], prefs: {} };
+const state = { opened: [], closed: [], saved: null, layers: [], strokes: [], runs: [], prefs: {} };
+// Разрешение документа (точек на дюйм): кегли кусков текста сценарий переводит в пункты
+const RESOLUTION = Number(process.env.MOCK_RESOLUTION || 72);
+// Шрифты, которых «нет в Windows»
+const MISSING_FONTS = (process.env.MOCK_MISSING_FONTS || "").split(",").filter(Boolean);
 
 function enumOf(names) {
     const e = {};
@@ -41,6 +45,7 @@ class ArtLayer {
 class Document {
     constructor(path) {
         this.path = path;
+        this.resolution = RESOLUTION;
         const self = this;
         this.artLayers = {
             _items: [new ArtLayer(this, "Фон", true)],
@@ -73,17 +78,57 @@ class File {
 class SolidColor { constructor() { this.rgb = { red: -1, green: -1, blue: -1 }; } }
 class PhotoshopSaveOptions { constructor() { this.layers = false; } }
 class ActionDescriptor {
-    constructor() { this.values = {}; }
+    constructor() { this.values = {}; this.units = {}; }
     putReference(k, v) { this.values[k] = v; }
-    putUnitDouble(k, unit, v) { this.values[k] = v; }
+    putUnitDouble(k, unit, v) { this.values[k] = v; this.units[k] = unit; }
     putBoolean(k, v) { this.values[k] = v; }
     putEnumerated(k, t, v) { this.values[k] = v; }
     putDouble(k, v) { this.values[k] = v; }
+    putInteger(k, v) { this.values[k] = v; }
+    putString(k, v) { this.values[k] = v; }
     putObject(k, cls, v) { this.values[k] = v; }
+    putList(k, v) { this.values[k] = v; }
+    getObjectValue(k) { return this.values[k]; }
+    getList(k) { return this.values[k]; }
+    hasKey(k) { return k in this.values; }
+    erase(k) { delete this.values[k]; }
+    toStream() { return JSON.stringify({ values: this.values, units: this.units }); }
+    fromStream(text) { const d = JSON.parse(text); this.values = d.values; this.units = d.units; }
+}
+class ActionList {
+    constructor() { this.items = []; }
+    putObject(cls, v) { this.items.push(v); }
+    getObjectValue(i) { return this.items[i]; }
+    get count() { return this.items.length; }
 }
 class ActionReference { putProperty() {} putEnumerated() {} }
 
+// Что вернул бы Фотошоп про текстовый слой: один кусок со стилем слоя
+function textKeyOf(layer) {
+    const style = new ActionDescriptor();
+    for (const [k, v] of [["fontPostScriptName", layer.textItem.font], ["fontName", "Имя"], ["fontStyleName", "Regular"],
+                          ["size", layer.textItem.size], ["impliedFontSize", layer.textItem.size], ["tracking", 0]]) {
+        style.values[k] = v;
+    }
+    const range = new ActionDescriptor();
+    range.putInteger("from", 0);
+    range.putInteger("to", layer.textItem.contents.length + 1);
+    range.putObject("textStyle", "textStyle", style);
+    const list = new ActionList();
+    list.putObject("textStyleRange", range);
+    const key = new ActionDescriptor();
+    key.putString("textKey", layer.textItem.contents);
+    key.putList("textStyleRange", list);
+    return key;
+}
+
 const app = {
+    fonts: {
+        getByName(name) {
+            if (MISSING_FONTS.includes(name)) throw new Error("No such element");
+            return { postScriptName: name };
+        },
+    },
     preferences: { rulerUnits: "CM", typeUnits: "POINTS" },
     displayDialogs: "ALL",
     activeDocument: null,
@@ -96,7 +141,7 @@ const app = {
 };
 
 const sandbox = {
-    app, File, SolidColor, PhotoshopSaveOptions, ActionDescriptor, ActionReference,
+    app, File, SolidColor, PhotoshopSaveOptions, ActionDescriptor, ActionReference, ActionList,
     LayerKind: enumOf(["TEXT", "NORMAL"]),
     Justification: enumOf(["CENTER", "LEFT"]),
     AntiAlias: enumOf(["SMOOTH", "SHARP"]),
@@ -109,9 +154,24 @@ const sandbox = {
     TypeUnits: enumOf(["PIXELS"]),
     DialogModes: enumOf(["NO", "ALL"]),
     charIDToTypeID: (id) => id,
+    stringIDToTypeID: (id) => id,
+    executeActionGet: () => {
+        const result = new ActionDescriptor();
+        result.putObject("textKey", "textKey", textKeyOf(state.layers[state.layers.length - 1]));
+        return result;
+    },
     executeAction: (id, desc) => {
-        const stroke = desc.values["T   "].values["FrFX"].values;
-        state.strokes.push({ layer: state.layers.length - 1, size: stroke["Sz  "] });
+        const what = desc.values["T   "];
+        const layer = state.layers.length - 1;
+        if (what.values["FrFX"]) {
+            state.strokes.push({ layer, size: what.values["FrFX"].values["Sz  "] });
+            return;
+        }
+        // текстовый слой: куски стиля, как их записал сценарий
+        state.runs.push({ layer, ranges: what.values["textStyleRange"].items.map((r) => {
+            const st = r.values["textStyle"];
+            return { from: r.values["from"], to: r.values["to"], style: st.values, units: st.units };
+        }) });
     },
 };
 
