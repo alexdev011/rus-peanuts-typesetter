@@ -20,12 +20,13 @@ MIN_SCALE, MAX_SCALE = 0.05, 8.0
 DEFAULT_BRUSH = 24          # толщина Карандаша в пикселях стрипа
 MAX_CURSOR = 256            # больше этого курсор-кружок не рисуется
 MIN_BOX_DRAG = 6            # рамка уже этого (в точках экрана) — это просто клик
+ARROWS = {Qt.Key.Key_Left: (-1, 0), Qt.Key.Key_Right: (1, 0), Qt.Key.Key_Up: (0, -1), Qt.Key.Key_Down: (0, 1)}
 
 
 class StripCanvasView(QGraphicsView):
     """`editor` — окно вёрстки: даёт `can_paint`, `checkpoint()`, `paint(x0, y0, x1, y1, radius, color)`,
-    а для инструмента «Текст» — `editing_item()`, `finish_editing()`, `edit_block(item, pos)`
-    и `add_text_box(x, y, width)`."""
+    `nudge(dx, dy, repeat)`, а для инструмента «Текст» — `editing_item()`, `finish_editing()`,
+    `edit_block(item, pos)` и `add_text_box(x, y, width)`."""
 
     def __init__(self, scene, editor):
         super().__init__(scene)
@@ -65,6 +66,16 @@ class StripCanvasView(QGraphicsView):
         factor = max(MIN_SCALE / self.zoom_level, min(MAX_SCALE / self.zoom_level, factor))
         self.scale(factor, factor)
         self._update_cursor()
+
+    def keyPressEvent(self, event):
+        """Стрелки двигают выделенные блоки (Shift — в 10 раз дальше). В правке текста и без
+        выделения стрелки работают как обычно: курсор по буквам или прокрутка стрипа."""
+        step = 10 if event.modifiers() & Qt.KeyboardModifier.ShiftModifier else 1
+        offset = ARROWS.get(event.key())
+        if offset and self.editor.nudge(offset[0] * step, offset[1] * step, event.isAutoRepeat()):
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
     def wheelEvent(self, event):
         if event.modifiers() & Qt.KeyboardModifier.ControlModifier:

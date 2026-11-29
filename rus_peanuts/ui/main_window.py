@@ -689,6 +689,19 @@ class MainWindow(QMainWindow):
             return
         super().keyPressEvent(event)
 
+    def nudge(self, dx, dy, repeat=False) -> bool:
+        """Сдвинуть выделенные блоки стрелками на (dx, dy) пикселей стрипа. Зажатая стрелка —
+        один шаг отмены. False — двигать нечего (идёт правка текста, нет выделения или
+        показан оригинал): тогда стрелки работают как обычно."""
+        items = self.selected_items()
+        if not items or self.editing_item() is not None or not self.can_paint:
+            return False
+        if not repeat:
+            self.checkpoint()
+        for item in items:
+            item.moveBy(dx, dy)                     # позицию в TextBlock запишет itemChange
+        return True
+
     # ------------------------------------------------------ инструмент «Текст»
 
     def toggle_text_tool(self, on):

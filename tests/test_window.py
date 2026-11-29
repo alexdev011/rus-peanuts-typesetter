@@ -247,6 +247,56 @@ def test_moving_a_block_updates_document(loaded):
     assert (item.block.x, item.block.y) == (item.pos().x(), item.pos().y())
 
 
+def press(widget, key, shift=False, repeat=False):
+    """Нажатие клавиши; repeat — автоповтор, когда клавишу держат."""
+    from qtpy.QtCore import QEvent
+    from qtpy.QtGui import QKeyEvent
+    from qtpy.QtWidgets import QApplication
+
+    mods = Qt.KeyboardModifier.ShiftModifier if shift else Qt.KeyboardModifier.NoModifier
+    QApplication.sendEvent(widget, QKeyEvent(QEvent.Type.KeyPress, key, mods, "", repeat))
+
+
+def test_arrow_keys_nudge_selected_blocks(loaded):
+    ts, win = loaded, loaded.win
+    first, second = ts.items[0], ts.items[1]
+    ts.select(first, second)
+    start = [(it.block.x, it.block.y) for it in (first, second)]
+    history = ts.doc.history_size
+    press(win.view, Qt.Key.Key_Right)
+    press(win.view, Qt.Key.Key_Down, shift=True)                # Shift — на 10 пикселей
+    assert [(it.block.x, it.block.y) for it in (first, second)] == [(x + 1, y + 10) for x, y in start]
+    assert ts.doc.history_size == history + 2                   # каждое нажатие — шаг отмены
+    win.btn_undo.click()
+    win.btn_undo.click()
+    assert [(b.x, b.y) for b in ts.doc.blocks[:2]] == start
+
+
+def test_held_arrow_is_one_undo_step(loaded):
+    ts, win = loaded, loaded.win
+    item = ts.items[0]
+    ts.select(item)
+    x, history = item.block.x, ts.doc.history_size
+    press(win.view, Qt.Key.Key_Left)
+    for _ in range(4):
+        press(win.view, Qt.Key.Key_Left, repeat=True)
+    assert item.block.x == x - 5 and ts.doc.history_size == history + 1
+
+
+def test_arrows_do_not_move_blocks_without_selection_or_while_editing(loaded):
+    ts, win = loaded, loaded.win
+    before, history = ts.snapshot(), ts.doc.history_size
+    win.scene.clearSelection()
+    press(win.view, Qt.Key.Key_Right)                           # без выделения — прокрутка, как раньше
+    item = ts.items[2]
+    ts.select(item)
+    item.start_editing()
+    press(win.view, Qt.Key.Key_Right)                           # в правке — курсор по буквам
+    assert item.textCursor().position() == 1
+    item.finish_editing()
+    assert ts.snapshot() == before
+
+
 
 # --------------------------------------------------- стиль отдельных букв
 
