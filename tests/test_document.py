@@ -92,6 +92,66 @@ def test_quotes_and_ellipsis_from_translation_and_editing(doc):
     assert s.text == "“БАЦ”..."
 
 
+
+# ------------------------------------------------------ стиль отдельных букв
+
+def fonts_of(b):
+    return "".join("M" if s.font == "MPMangaFontBold" else "p" for s in b.char_styles())
+
+
+def test_letters_can_have_their_own_style():
+    b = block(text="Я НИКОГДА")
+    b.set_style(2, 9, font="MPMangaFontBold", size=14)
+    assert fonts_of(b) == "ppMMMMMMM"
+    assert [s.size for s in b.char_styles()] == [12] * 2 + [14] * 7
+    assert not b.uniform
+
+
+def test_change_for_the_whole_block_reaches_every_letter():
+    """Как в Фотошопе: выбрал блок целиком и сменил Шрифт — сменился у всех букв, а кегли остались свои."""
+    b = block(text="Я НИКОГДА")
+    b.set_style(2, 9, font="MPMangaFontBold", size=14)
+    b.set_style(font="TroubleSide")
+    assert {s.font for s in b.char_styles()} == {"TroubleSide"}
+    assert [s.size for s in b.char_styles()] == [12] * 2 + [14] * 7
+    b.set_style(size=10)
+    assert b.uniform and b.size == 10 and b.font == "TroubleSide"
+
+
+def test_letters_set_back_to_the_rest_make_the_block_uniform_again():
+    b = block(text="АБВГД")
+    b.set_style(1, 3, italic=True)
+    b.set_style(1, 3, italic=False)
+    assert b.uniform and b.spans == []
+
+
+def test_scale_keeps_the_proportions_of_letters():
+    b = block(text="АБВГД", size=10)
+    b.set_style(0, 2, size=15)
+    start = TextBlock(**{**b.__dict__, "spans": list(b.spans)})
+    b.scale(1.2, like=start)
+    b.scale(1.2, like=start)                            # от начального состояния — не копится
+    assert [s.size for s in b.char_styles()] == [18, 18, 12, 12, 12]
+
+
+def test_letter_limits():
+    b = block(text="А")
+    b.set_style(size=1, height=1000, stretch=10, tracking=-5000)
+    s = b.char_styles()[0]
+    assert (s.size, s.height, s.stretch, s.tracking) == (5.0, 300, 50, -500)
+
+
+def test_edited_text_keeps_letter_styles_through_hyphens_and_quotes():
+    """Новые знаки (перенос, вторая и третья точка из …) получают стиль соседней буквы."""
+    b = block(text="", is_reply=True)
+    plain = 'ОН "ПРИХОДИЛ"…'
+    loud = b.base_style.__class__(**{**b.base_style.__dict__, "font": "MPMangaFontBold"})
+    styles = [b.base_style] * 3 + [loud] * 11
+    b.set_text(plain, styles)
+    assert b.text == "ОН “ПРИ" + SHY + "ХО" + SHY + "ДИЛ”..."
+    assert fonts_of(b) == "ppp" + "M" * (len(b.text) - 3)
+
+
 # ------------------------------------------------- расстановка по местам
 
 def test_replies_fill_bubbles_in_reading_order(doc):

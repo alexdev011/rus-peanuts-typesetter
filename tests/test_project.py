@@ -42,6 +42,18 @@ def test_round_trip_keeps_everything(edited, typography, tmp_path):
     assert not restored.can_undo  # история в файл не попадает
 
 
+
+def test_letter_styles_survive_save_and_open(edited, typography, tmp_path):
+    b = edited.blocks[0]
+    b.set_style(0, 4, font="MPMangaFontBold", height=120, tracking=-20)
+    b.set_style(stretch=90)
+    path = tmp_path / "p.rpeanuts"
+    project.save(edited, path)
+    loaded = project.load(path, typography)
+    assert loaded.blocks[0].char_styles() == b.char_styles()
+    assert not loaded.blocks[0].uniform
+
+
 def test_restored_project_can_be_retranslated_like_the_original(edited, typography, tmp_path):
     path = tmp_path / "p.rpeanuts"
     project.save(edited, path)
@@ -72,7 +84,7 @@ def test_file_layout_is_readable_zip(edited, tmp_path):
         assert set(z.namelist()) == {"project.json", "original.png", "cleaned.png", "sound_erase.png",
                                      "pencil.png", "image.png"}
         meta = json.loads(z.read("project.json"))
-    assert (meta["format"], meta["version"]) == ("rus-peanuts-project", 3)
+    assert (meta["format"], meta["version"]) == ("rus-peanuts-project", 4)
     assert [b["font"] for b in meta["blocks"]].count("MPMangaFontBold") == 1
 
 

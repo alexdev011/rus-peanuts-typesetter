@@ -1,15 +1,21 @@
-"""Раскладка текста через Qt: Шрифт, ширина колонки, Жирность и автоподбор кегля.
+"""Раскладка текста через Qt: стиль букв, ширина колонки, Жирность и автоподбор кегля.
 
 Один и тот же `Typography.style()` используется и для измерения (при расстановке),
 и для показа на холсте, поэтому размеры совпадают с тем, что видно на экране.
+
+Стиль каждой буквы ложится в формат знака Qt. Кроме шрифта, там же хранится сам
+CharStyle (свойство STYLE_PROPERTY): по нему после правки текста восстанавливается
+стиль каждой буквы, и новые буквы наследуют стиль соседней, как в Фотошопе.
 """
-from dataclasses import dataclass
+import json
+from dataclasses import asdict, dataclass
+from functools import lru_cache
 
 from qtpy.QtCore import QRectF, Qt
 from qtpy.QtGui import QBrush, QColor, QFont, QFontMetricsF, QGuiApplication, QPen, QTextCharFormat, QTextCursor
 from qtpy.QtWidgets import QGraphicsTextItem
 
-from .document import TextBlock
+from .document import CharStyle, TextBlock
 from .fonts import FontLibrary
 from .hyphenation import SOFT_HYPHEN, hyphenate_text
 from .punctuation import fix_punctuation
@@ -17,6 +23,32 @@ from .translation import Line
 
 REPLY_START_SIZE = 11.0
 SOUND_START_SIZE = 28.0
+STYLE_PROPERTY = 0x100000 + 1   # QTextFormat.UserProperty + 1: CharStyle буквы в формате знака
+
+
+def _style_key(style: CharStyle) -> str:
+    return json.dumps(asdict(style), sort_keys=True, ensure_ascii=False)
+
+
+@lru_cache(maxsize=512)
+def _style_from_key(key: str) -> CharStyle:
+    return CharStyle(**json.loads(key))
+
+
+def _runs(styles):
+    """[(длина, стиль)] для подряд идущих одинаковых стилей."""
+    runs = []
+    for s in styles:
+        if runs and runs[-1][1] == s:
+            runs[-1][0] += 1
+        else:
+            runs.append([1, s])
+    return runs
+
+
+def _dpi() -> float:
+    screen = QGuiApplication.primaryScreen()
+    return screen.logicalDotsPerInchY() if screen else 96.0
 
 
 @dataclass(frozen=True)
@@ -42,18 +74,56 @@ class Typography:
 
     # ------------------------------------------------------------------ стиль
 
-    def font(self, block: TextBlock) -> QFont:
-        f = QFont(self.fonts.family(block.font))
-        f.setPointSizeF(max(5.0, block.size))
-        f.setStretch(block.stretch)
-        f.setItalic(block.italic)
+    def qfont(self, style: CharStyle) -> QFont:
+        """Шрифт Qt для стиля букв. Высоты букв в Qt нет: буквы выше в height раз — это
+        кегль больше во столько же раз при ширине, меньшей во столько же раз (форма та же)."""
+        f = QFont(self.fonts.family(style.font))
+        h = style.height / 100
+        f.setPointSizeF(max(5.0, style.size) * h)
+        f.setStretch(max(1, round(style.stretch / h)))
+        f.setItalic(style.italic)
+        if style.tracking:
+            em = max(5.0, style.size) * _dpi() / 72
+            f.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, em * style.tracking / 1000)
         return f
 
+    def font(self, block: TextBlock) -> QFont:
+        """Шрифт большинства букв блока (им же набираются буквы в пустом блоке)."""
+        return self.qfont(block.base_style)
+
     @staticmethod
-    def bold_pen_width(block: TextBlock) -> float:
-        if block.bold <= 0:
-            return 0.0
-        return block.bold * max(0.32, block.size * 0.032)
+    def pen_width(bold: int, size: float) -> float:
+        """Толщина обводки Жирности для букв такого кегля."""
+        return bold * max(0.32, size * 0.032) if bold > 0 else 0.0
+
+    @classmethod
+    def bold_pen_width(cls, block: TextBlock) -> float:
+        return cls.pen_width(block.bold, block.size)
+
+    def char_format(self, style: CharStyle, bold: int) -> QTextCharFormat:
+        """Формат знака Qt для буквы этого стиля в блоке с такой Жирностью."""
+        fmt = QTextCharFormat()
+        fmt.setFont(self.qfont(style))
+        fmt.setForeground(QBrush(QColor("black")))
+        if bold > 0:
+            fmt.setTextOutline(QPen(QColor("black"), self.pen_width(bold, style.size), Qt.PenStyle.SolidLine,
+                                    Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        else:
+            fmt.setTextOutline(QPen(Qt.PenStyle.NoPen))
+        fmt.setProperty(STYLE_PROPERTY, _style_key(style))
+        return fmt
+
+    def read_styles(self, item: QGraphicsTextItem, block: TextBlock) -> list:
+        """Стиль каждой буквы текста, который сейчас в элементе (в том числе набранного в правке)."""
+        doc = item.document()
+        cursor = QTextCursor(doc)
+        styles, prev = [], block.base_style
+        for i in range(doc.characterCount() - 1):
+            cursor.setPosition(i + 1)               # формат знака перед курсором — знака i
+            key = cursor.charFormat().property(STYLE_PROPERTY)
+            prev = _style_from_key(key) if isinstance(key, str) and key else prev
+            styles.append(prev)
+        return styles
 
     def style(self, item: QGraphicsTextItem, block: TextBlock) -> None:
         """Применяет к текстовому элементу Qt шрифт и вид блока (текст не меняет)."""
@@ -73,18 +143,24 @@ class Typography:
         self.apply_char_format(item, block)
 
     def apply_char_format(self, item: QGraphicsTextItem, block: TextBlock) -> None:
-        """Шрифт всего текста без «залипания» старого стиля и плавная Жирность обводкой."""
-        cursor = QTextCursor(item.document())
-        cursor.select(QTextCursor.SelectionType.Document)
-        fmt = QTextCharFormat()
-        fmt.setFont(item.font())
-        fmt.setForeground(QBrush(QColor("black")))
-        if block.bold > 0:
-            fmt.setTextOutline(QPen(QColor("black"), self.bold_pen_width(block), Qt.PenStyle.SolidLine,
-                                    Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
-        else:
-            fmt.setTextOutline(QPen(Qt.PenStyle.NoPen))
-        cursor.setCharFormat(fmt)
+        """Стиль каждой буквы (без «залипания» старого) и плавная Жирность обводкой.
+        Текст и курсор элемента не меняются."""
+        doc = item.document()
+        cursor = QTextCursor(doc)
+        styles = block.char_styles()
+        if not styles or doc.characterCount() - 1 != len(styles):
+            # пустой блок (или текст в элементе ещё не тот): всё — стилем большинства, им же наберутся буквы
+            fmt = self.char_format(block.base_style, block.bold)
+            cursor.select(QTextCursor.SelectionType.Document)
+            cursor.setCharFormat(fmt)
+            cursor.setBlockCharFormat(fmt)
+            return
+        pos = 0
+        for length, style in _runs(styles):
+            cursor.setPosition(pos)
+            cursor.setPosition(pos + length, QTextCursor.MoveMode.KeepAnchor)
+            cursor.setCharFormat(self.char_format(style, block.bold))
+            pos += length
 
     # -------------------------------------------------------------- измерение
 

@@ -247,6 +247,93 @@ def test_moving_a_block_updates_document(loaded):
     assert (item.block.x, item.block.y) == (item.pos().x(), item.pos().y())
 
 
+
+# --------------------------------------------------- стиль отдельных букв
+
+def select_letters(item, start, end):
+    """Правка текста блока и выделенные мышью буквы text[start:end]."""
+    from qtpy.QtGui import QTextCursor
+
+    item.start_editing()
+    cursor = item.textCursor()
+    cursor.setPosition(start)
+    cursor.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
+    item.setTextCursor(cursor)
+    item.editor.sync_style_controls()
+
+
+def point_size_at(item, pos):
+    from qtpy.QtGui import QTextCursor
+
+    cursor = QTextCursor(item.document())
+    cursor.setPosition(pos + 1)
+    return cursor.charFormat().fontPointSize()
+
+
+def test_panel_changes_only_the_selected_letters_while_editing(loaded):
+    ts, win = loaded, loaded.win
+    item = ts.items[2]                                  # «ОГО!»
+    base, history = item.block.size, ts.doc.history_size
+    select_letters(item, 0, 2)
+    win.spin_size.setValue(30)
+    assert [s.size for s in item.block.char_styles()] == [30, 30, base, base]
+    assert point_size_at(item, 1) == 30 and point_size_at(item, 3) == base     # видно на холсте
+    assert item.is_editing() and item.textCursor().selectedText() == "ОГ"      # правка и выделение на месте
+    assert ts.doc.history_size == history + 1
+    win.btn_undo.click()
+    assert ts.items[2].block.uniform and ts.items[2].block.size == base
+
+
+def test_panel_changes_every_letter_of_selected_blocks(loaded):
+    ts, win = loaded, loaded.win
+    item = ts.items[2]
+    item.block.set_style(0, 2, size=30, font="MPMangaFontBold")
+    item.refresh()
+    ts.select(item)
+    win.spin_height.setValue(120)
+    win.spin_tracking.setValue(-30)
+    styles = item.block.char_styles()
+    assert {(s.height, s.tracking) for s in styles} == {(120, -30)}
+    assert [s.size for s in styles][:2] == [30, 30]                             # кегли — свои
+
+
+def test_mixed_values_are_shown_as_a_dash(loaded):
+    ts, win = loaded, loaded.win
+    item = ts.items[2]
+    item.block.set_style(0, 2, size=30, font="MPMangaFontBold")
+    item.refresh()
+    ts.select(item)
+    assert win.spin_size.value() == win.spin_size.minimum() and win.spin_size.specialValueText() == "—"
+    assert win.combo_font.currentIndex() == -1 and win.combo_font.placeholderText() == "разные шрифты"
+    assert win.spin_height.value() == 100                                       # высота у всех одна
+    select_letters(item, 0, 2)
+    assert win.spin_size.value() == 30 and win.combo_font.currentData() == "MPMangaFontBold"
+
+
+def test_letter_styles_are_read_back_from_the_canvas(loaded):
+    """Стиль каждой буквы лежит в тексте на холсте и читается оттуда без потерь (так работает правка)."""
+    item = loaded.items[0]
+    item.block.set_style(3, 9, font="MPMangaFontBold", size=19.5, height=115, stretch=90, tracking=-20,
+                         italic=True)
+    item.refresh()
+    assert loaded.win.typography.read_styles(item, item.block) == item.block.char_styles()
+
+
+def test_scale_handle_grows_all_letters_in_proportion(shown):
+    ts, win = shown, shown.win
+    item = ts.items[0]
+    item.block.set_style(0, 3, size=item.block.size * 1.5)
+    item.refresh()
+    ts.select(item)
+    before = [s.size for s in item.block.char_styles()]
+    h = item.mapToScene(item.scale_handle_rect().center())
+    win.view.centerOn(h)
+    drag(win.view, Qt.MouseButton.LeftButton, [(h.x(), h.y()), (h.x() + 25, h.y() + 25)])
+    after = [s.size for s in item.block.char_styles()]
+    k = after[-1] / before[-1]
+    assert k > 1.1 and after == pytest.approx([size * k for size in before], abs=0.02)
+
+
 # ----------------------------------------------------------------- отмена
 
 def test_undo_button_undoes_and_restores_selection(loaded):
@@ -439,19 +526,33 @@ def test_escape_finishes_editing_then_returns_to_cursor(active):
     assert win.btn_cursor.isChecked() and not win.view.text_tool
 
 
-def test_switching_to_another_window_does_not_end_editing(active):
-    """Создал бокс и ушёл в другое окно скопировать текст: бокс ждёт, правка не закрылась."""
-    from qtpy.QtCore import QEvent
-    from qtpy.QtGui import QFocusEvent
-
+def test_focus_leaving_the_canvas_does_not_end_editing(active):
+    """Фокус ушёл с холста — на панель (кегль выделенным буквам) или в другое окно (скопировать
+    текст): правка не закрылась, пустой бокс ждёт. Клик по холсту мимо текста её заканчивает."""
     win = active.win
     win.btn_text.click()
     win.view.centerOn(1600, 350)
     click(win.view, (1600, 350))
     item = win.editing_item()
-    item.focusOutEvent(QFocusEvent(QEvent.Type.FocusOut, Qt.FocusReason.ActiveWindowFocusReason))
+    win.spin_size.setFocus()
     QTest.qWait(10)
     assert item.is_editing() and item in win.items
+    win.view.setFocus()
+    click(win.view, (1100, 330))
+    QTest.qWait(10)
+    assert not item.is_editing() and item not in win.items
+
+
+
+def test_typed_letters_reach_the_block_at_once(active):
+    """Пока правка открыта, блок уже знает набранное: сохранить можно, не выходя из правки."""
+    win = active.win
+    win.btn_text.click()
+    win.view.centerOn(1600, 350)
+    click(win.view, (1600, 350))
+    item = win.editing_item()
+    QTest.keyClicks(win.view, "Hi")
+    assert item.is_editing() and item.block.text == "Hi" and len(item.block.char_styles()) == 2
 
 
 def test_no_text_box_without_a_strip(typesetter):

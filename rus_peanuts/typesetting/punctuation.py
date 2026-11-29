@@ -11,9 +11,9 @@ ELLIPSIS = "…"
 _OPENS_AFTER = set(" \t\n\r ([{«“—–-/")
 
 
-def fix_punctuation(text: str) -> str:
-    """Прямые кавычки -> “лапки” (открывающая в начале и после пробела, скобки или тире,
-    иначе закрывающая), `…` -> три точки. Остальное не трогается."""
+def punctuation_replacements(text: str) -> list:
+    """Чем заменить каждый знак текста (обычно им самим): прямые кавычки -> “лапки"
+    (открывающая в начале и после пробела, скобки или тире, иначе закрывающая), `…` -> три точки."""
     out = []
     for ch in text:
         if ch == '"':
@@ -22,4 +22,9 @@ def fix_punctuation(text: str) -> str:
             out.append("...")
         else:
             out.append(ch)
-    return "".join(out)
+    return out
+
+
+def fix_punctuation(text: str) -> str:
+    """Текст с “лапками” вместо прямых кавычек и тремя точками вместо `…`."""
+    return "".join(punctuation_replacements(text))

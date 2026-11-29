@@ -10,7 +10,8 @@
 История отмены в файл не попадает.
 
 Версии формата: 1 — у блока флаг Shadow вместо Шрифта; 2 — у блока свой Шрифт;
-3 — Карандаш и стёртые Звуки хранятся отдельными слоями.
+3 — Карандаш и стёртые Звуки хранятся отдельными слоями; 4 — у букв свой стиль:
+высота и интервал, куски текста другим стилем (`spans`).
 """
 import json
 import zipfile
@@ -20,13 +21,13 @@ import cv2
 import numpy as np
 
 from .analysis import Box, SoundBox, StripAnalysis
-from .document import Document, TextBlock
+from .document import CharStyle, Document, Span, TextBlock
 from .fonts import DEFAULT_FONT
 from .translation import Line
 
 EXTENSION = ".rpeanuts"
 FORMAT = "rus-peanuts-project"
-VERSION = 3
+VERSION = 4
 
 # Версия 1: Реплики — Шрифтом реплик, Звуки — MP Manga, Shadow или сплошным
 _V1_SOUND_FONTS = {True: "MPMangaFontBold", False: "MPMangaFontBold-Bold"}
@@ -88,11 +89,18 @@ def load(path, typography) -> Document:
     )
     doc.pencil = pencil
     doc.erased_sounds = tuple(meta.get("erased_sounds", ()))
-    known = {f.name for f in fields(TextBlock)}
-    doc.blocks = [TextBlock(**{k: v for k, v in _upgrade(b).items() if k in known}) for b in meta["blocks"]]
+    doc.blocks = [_block(b) for b in meta["blocks"]]
     doc.lines = None if meta["lines"] is None else [Line(**ln) for ln in meta["lines"]]
     doc._render()
     return doc
+
+
+def _block(data: dict) -> TextBlock:
+    """TextBlock из project.json любой версии: чего в старых версиях нет, берётся по умолчанию."""
+    known = {f.name for f in fields(TextBlock)}
+    data = {k: v for k, v in _upgrade(data).items() if k in known}
+    data["spans"] = [Span(sp["start"], sp["end"], CharStyle(**sp["style"])) for sp in data.get("spans", [])]
+    return TextBlock(**data)
 
 
 def _upgrade(block: dict) -> dict:

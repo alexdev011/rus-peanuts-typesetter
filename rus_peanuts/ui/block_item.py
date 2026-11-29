@@ -1,4 +1,11 @@
-"""Текстовый блок на холсте окна: вид из BlockGraphic плюс рамка, маркеры и мышь."""
+"""Текстовый блок на холсте окна: вид из BlockGraphic плюс рамка, маркеры, мышь и правка текста.
+
+Пока текст правят, Qt-документ элемента — главный: каждая набранная буква и её стиль
+сразу попадают в TextBlock (сохранение и отмена видят то, что на экране). Переносы и
+“лапки” расставляются, когда правку заканчивают.
+"""
+import copy
+
 from qtpy.QtCore import QPointF, QRectF, Qt
 from qtpy.QtGui import QBrush, QColor, QPen
 from qtpy.QtWidgets import QGraphicsItem, QGraphicsTextItem
@@ -10,8 +17,8 @@ HANDLE_SIZE = 10
 
 
 class BlockItem(BlockGraphic):
-    """`editor` — окно вёрстки: даёт `typography`, `text_tool`, `checkpoint()`, `drop_checkpoint()`
-    и `editing_finished(item)`."""
+    """`editor` — окно вёрстки: даёт `typography`, `text_tool`, `checkpoint()`, `drop_checkpoint()`,
+    `editing_finished(item)` и `sync_style_controls()`."""
 
     def __init__(self, block: TextBlock, editor):
         self.editor = editor
@@ -19,8 +26,10 @@ class BlockItem(BlockGraphic):
         self.start_mouse_pos = QPointF()
         self.start_item_pos = QPointF()
         self.start_width = block.width
-        self.start_size = block.size
+        self.start_block = None     # блок на начало перетаскивания маркера кегля
+        self._applying = False      # вид блока переносится в документ Qt — это не правка текста
         super().__init__(block, editor.typography)
+        self.document().contentsChanged.connect(self._sync_to_block)
         self.setFlags(
             QGraphicsTextItem.GraphicsItemFlag.ItemIsMovable
             | QGraphicsTextItem.GraphicsItemFlag.ItemIsSelectable
@@ -30,6 +39,20 @@ class BlockItem(BlockGraphic):
         self.setAcceptHoverEvents(True)
 
     # ---------------------------------------------------------------- вид
+
+    def refresh(self) -> None:
+        self._applying = True
+        try:
+            super().refresh()
+        finally:
+            self._applying = False
+
+    def _sync_to_block(self) -> None:
+        """Пока текст правят, блок сразу узнаёт набранные буквы и их стиль."""
+        if self._applying or not self.is_editing():
+            return
+        self.block.text = self.toPlainText()
+        self.block.set_char_styles(self.typography.read_styles(self, self.block))
 
     def _handle_size(self) -> float:
         """Маркеры одного размера на экране при любом масштабе холста."""
@@ -94,8 +117,10 @@ class BlockItem(BlockGraphic):
 
     def focusOutEvent(self, event):
         super().focusOutEvent(event)
-        # Ушёл в другое окно (например, скопировать текст) или открылось меню — правка продолжается
-        if event.reason() not in (Qt.FocusReason.ActiveWindowFocusReason, Qt.FocusReason.PopupFocusReason):
+        # Клик по холсту мимо текста заканчивает правку. А если фокус ушёл с холста — на панель
+        # (выбрать кегль выделенным буквам), в меню или в другое окно (скопировать текст), —
+        # правка продолжается: холст вернёт фокус этому тексту.
+        if self.scene() is not None and self.scene().hasFocus():
             self.finish_editing()
 
     def finish_editing(self) -> None:
@@ -106,7 +131,7 @@ class BlockItem(BlockGraphic):
         cursor = self.textCursor()
         cursor.clearSelection()
         self.setTextCursor(cursor)
-        self.block.set_text(self.toPlainText())
+        self.block.set_text(self.toPlainText(), self.typography.read_styles(self, self.block))
         if self.toPlainText() != self.block.text:
             self.setPlainText(self.block.text)
         self.typography.apply_char_format(self, self.block)
@@ -125,7 +150,7 @@ class BlockItem(BlockGraphic):
                     self.drag_mode = "width"
                 if self.drag_mode:
                     self.start_mouse_pos = event.scenePos()
-                    self.start_size = self.block.size
+                    self.start_block = copy.deepcopy(self.block)
                     self.start_width = self.block.width
                     event.accept()
                     return
@@ -140,8 +165,11 @@ class BlockItem(BlockGraphic):
             event.accept()
             return
         if self.drag_mode == "scale":
+            # все буквы растут пропорционально, как при свободном трансформировании в Фотошопе
             d = event.scenePos() - self.start_mouse_pos
-            self.block.size = max(TextBlock.MIN_SIZE, min(TextBlock.MAX_DRAG_SIZE, self.start_size + (d.x() + d.y()) * 0.08))
+            ref = self.start_block.size
+            size = max(TextBlock.MIN_SIZE, min(TextBlock.MAX_DRAG_SIZE, ref + (d.x() + d.y()) * 0.08))
+            self.block.scale(size / ref, like=self.start_block)
             self.refresh()
             event.accept()
             return
@@ -157,6 +185,13 @@ class BlockItem(BlockGraphic):
         if event.button() == Qt.MouseButton.LeftButton and self.pos() == self.start_item_pos:
             self.editor.drop_checkpoint()  # просто клик: правки не было
         super().mouseReleaseEvent(event)
+        if self.is_editing():
+            self.editor.sync_style_controls()   # выделили буквы мышью — панель показывает их стиль
+
+    def keyReleaseEvent(self, event):
+        super().keyReleaseEvent(event)
+        if self.is_editing():
+            self.editor.sync_style_controls()   # выделение Shift+стрелками или набранная буква
 
     def itemChange(self, change, value):
         # Qt двигает сразу все выделенные блоки — позицию каждого держим в его TextBlock

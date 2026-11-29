@@ -5,15 +5,16 @@
 отменить, начинается с `checkpoint()`.
 """
 import copy
-from dataclasses import dataclass
+from collections import Counter
+from dataclasses import dataclass, field, replace
 
 import cv2
 import numpy as np
 
 from . import analysis as _analysis
 from .analysis import Box, SoundBox, StripAnalysis
-from .hyphenation import hyphenate_text
-from .punctuation import fix_punctuation
+from .hyphenation import SOFT_HYPHEN, hyphenate_text
+from .punctuation import punctuation_replacements
 from .translation import Line
 
 HISTORY_LIMIT = 40
@@ -27,43 +28,171 @@ _PENCIL_CODE = {WHITE: 1, BLACK: 2}
 FALLBACK_X, FALLBACK_STEP, FALLBACK_Y, FALLBACK_W, FALLBACK_H = 80, 180, 45, 160, 70
 
 
+@dataclass(frozen=True)
+class CharStyle:
+    """Как набрана буква — как панель «Символ» в Фотошопе."""
+    font: str               # Шрифт: PostScript-имя из Набора шрифтов
+    size: float             # кегль
+    height: int = 100       # высота букв, %
+    stretch: int = 100      # ширина букв (растяжение), %
+    tracking: int = 0       # межбуквенный интервал, тысячные доли кегля (как в Фотошопе)
+    italic: bool = False
+
+
+# Пределы свойств букв (кегль ограничен снизу MIN_SIZE)
+STYLE_LIMITS = {"size": (5.0, 300.0), "height": (50, 300), "stretch": (50, 400), "tracking": (-500, 1000)}
+
+
+def clamp_style(**changes) -> dict:
+    """Значения свойств букв в допустимых пределах (font — строка, italic — да/нет)."""
+    out = {}
+    for name, value in changes.items():
+        if name == "font":
+            out[name] = str(value)
+        elif name == "italic":
+            out[name] = bool(value)
+        else:
+            low, high = STYLE_LIMITS[name]
+            value = max(low, min(high, value))
+            out[name] = round(float(value), 2) if name == "size" else int(round(value))
+    return out
+
+
+@dataclass(frozen=True)
+class Span:
+    """Буквы text[start:end], набранные не так, как остальной текст блока."""
+    start: int
+    end: int
+    style: CharStyle
+
+
 @dataclass
 class TextBlock:
-    """Русский текст одной Реплики или одного Звука на стрипе."""
+    """Русский текст одной Реплики или одного Звука на стрипе.
+
+    У каждой буквы свой стиль (CharStyle). Хранится он так: поля font…italic — стиль
+    большинства букв, а `spans` — куски, набранные иначе. Это только способ хранения:
+    правка всего блока меняет свойство у всех букв, а `set_char_styles` сама выбирает,
+    какой стиль держать в полях.
+    """
     text: str               # как показывается, с мягкими переносами
     is_reply: bool          # Реплика переносится по колонке, Звук стоит одной строкой
-    font: str               # Шрифт: PostScript-имя из Набора шрифтов
+    font: str               # Шрифт большинства букв: PostScript-имя из Набора шрифтов
     x: float                # левый верхний угол текста
     y: float
     width: float            # ширина колонки Реплики
-    size: float             # кегль
-    stretch: int = 100      # растяжение шрифта, %
+    size: float             # кегль большинства букв
+    stretch: int = 100      # ширина букв, %
     italic: bool = False
-    bold: int = 0           # Жирность 0..10
-    arch: int = 0           # Изгиб: плюс — дуга вверх
+    bold: int = 0           # Жирность 0..10 — у всего блока
+    arch: int = 0           # Изгиб: плюс — дуга вверх — у всего блока
+    height: int = 100       # высота букв, %
+    tracking: int = 0       # межбуквенный интервал, тысячные доли кегля
+    spans: list = field(default_factory=list)   # [Span] по возрастанию, не пересекаются
 
     MIN_SIZE = 5.0
     MAX_DRAG_SIZE = 72.0
     MIN_WIDTH = 45
 
+    # ------------------------------------------------------------ стиль букв
+
+    @property
+    def base_style(self) -> CharStyle:
+        """Стиль букв, не попавших в `spans`."""
+        return CharStyle(self.font, self.size, self.height, self.stretch, self.tracking, self.italic)
+
+    def _set_base(self, s: CharStyle) -> None:
+        self.font, self.size, self.height = s.font, s.size, s.height
+        self.stretch, self.tracking, self.italic = s.stretch, s.tracking, s.italic
+
+    def char_styles(self) -> list:
+        """Стиль каждой буквы `text`."""
+        styles = [self.base_style] * len(self.text)
+        for sp in self.spans:
+            styles[sp.start:sp.end] = [sp.style] * (sp.end - sp.start)
+        return styles
+
+    def set_char_styles(self, styles) -> None:
+        """Задать стиль каждой буквы. В поля идёт самый частый стиль, остальное — в `spans`."""
+        styles = list(styles)
+        if len(styles) != len(self.text):
+            raise ValueError("стилей должно быть столько же, сколько букв")
+        if styles:
+            counts = Counter(styles)
+            top = max(counts.values())
+            if counts.get(self.base_style, 0) < top:
+                self._set_base(next(s for s in styles if counts[s] == top))
+        base, spans, i = self.base_style, [], 0
+        while i < len(styles):
+            j = i + 1
+            while j < len(styles) and styles[j] == styles[i]:
+                j += 1
+            if styles[i] != base:
+                spans.append(Span(i, j, styles[i]))
+            i = j
+        self.spans = spans
+
+    @property
+    def uniform(self) -> bool:
+        """Все буквы набраны одинаково."""
+        return not self.spans
+
+    def set_style(self, start: int = 0, end: int | None = None, **changes) -> None:
+        """Свойства (font, size, height, stretch, tracking, italic) букв text[start:end];
+        по умолчанию — всех букв, и тогда и тех, что будут набраны в пустом блоке."""
+        changes = clamp_style(**changes)
+        styles = self.char_styles()
+        end = len(styles) if end is None else end
+        styles[start:end] = [replace(s, **changes) for s in styles[start:end]]
+        if start == 0 and end == len(styles):
+            self._set_base(replace(self.base_style, **changes))
+        self.set_char_styles(styles)
+
+    def scale(self, factor: float, like: "TextBlock | None" = None) -> None:
+        """Все кегли в `factor` раз — от кеглей блока `like` (по умолчанию этого же):
+        маркер считает от состояния на начало перетаскивания, чтобы не копилось округление."""
+        src = like if like is not None else self
+        size = clamp_style(size=src.size * factor)["size"]
+        styles = [replace(s, size=clamp_style(size=s.size * factor)["size"]) for s in src.char_styles()]
+        self._set_base(replace(src.base_style, size=size))
+        self.set_char_styles(styles)
+
+    # ---------------------------------------------- свойства всего блока
+
     def set_stretch(self, value) -> None:
-        self.stretch = max(50, min(400, int(value)))
+        self.set_style(stretch=value)
 
     def set_bold(self, value) -> None:
         self.bold = max(0, min(10, int(value)))
 
     def set_italic(self, on) -> None:
-        self.italic = bool(on)
+        self.set_style(italic=on)
 
     def set_font(self, postscript) -> None:
-        self.font = str(postscript)
+        self.set_style(font=postscript)
 
     def set_arch(self, value) -> None:
         self.arch = max(-150, min(150, int(value)))
 
-    def set_text(self, text: str) -> None:
-        text = fix_punctuation(text)
-        self.text = hyphenate_text(text) if self.is_reply else text
+    def set_text(self, text: str, styles=None) -> None:
+        """Новый текст (из правки). `styles` — стиль каждой его буквы, по умолчанию как у
+        большинства. Прямые кавычки и … заменяются, у Реплик переносы расставляются заново;
+        новые знаки получают стиль буквы, из которой получились или за которой стоят."""
+        styles = list(styles) if styles is not None else [self.base_style] * len(text)
+        chars = [(c, s) for c, s in zip(text, styles) if c != SOFT_HYPHEN]
+        plain = "".join(c for c, _ in chars)
+        chars = [(r, s) for (_, s), rep in zip(chars, punctuation_replacements(plain)) for r in rep]
+        plain = "".join(c for c, _ in chars)
+        final = hyphenate_text(plain) if self.is_reply else plain
+        out, j = [], 0
+        for c in final:
+            if c == SOFT_HYPHEN:
+                out.append(chars[j - 1][1] if j else self.base_style)
+            else:
+                out.append(chars[j][1])
+                j += 1
+        self.text = final
+        self.set_char_styles(out)
 
 
 def assign_places(lines: list[Line], bubbles: list[Box], sounds: list[SoundBox], width: int | None = None):

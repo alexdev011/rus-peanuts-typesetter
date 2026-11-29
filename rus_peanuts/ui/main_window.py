@@ -6,8 +6,8 @@ from qtpy.QtCore import QProcess, QRectF, Qt, QTimer, QUrl
 from qtpy.QtGui import QDesktopServices, QFont, QIcon, QKeySequence, QPainter, QShortcut
 from qtpy.QtWidgets import (
     QApplication, QButtonGroup, QComboBox, QFileDialog, QGraphicsScene, QHBoxLayout, QInputDialog, QLabel,
-    QListWidget, QMainWindow, QMenu, QMessageBox, QPushButton, QSizePolicy, QSpinBox, QSplitter, QTabWidget,
-    QVBoxLayout, QWidget,
+    QDoubleSpinBox, QListWidget, QMainWindow, QMenu, QMessageBox, QPushButton, QSizePolicy, QSpinBox, QSplitter,
+    QTabWidget, QVBoxLayout, QWidget,
 )
 
 from rus_peanuts import publishing
@@ -15,7 +15,7 @@ from rus_peanuts.export import psd
 from rus_peanuts.export.png import export_png
 from rus_peanuts.typesetting import analysis, project, translation
 from rus_peanuts.typesetting.batch import IMAGE_EXTENSIONS, Batch, strip_date
-from rus_peanuts.typesetting.document import BLACK, WHITE, Document, TextBlock
+from rus_peanuts.typesetting.document import BLACK, WHITE, Document, TextBlock, clamp_style
 from rus_peanuts.typesetting.fonts import FONT_EXTENSIONS
 from rus_peanuts.typesetting.hyphenation import SOFT_HYPHEN
 from rus_peanuts.typesetting.layout import REPLY_START_SIZE, Typography
@@ -91,7 +91,8 @@ class MainWindow(QMainWindow):
         ts_layout = QVBoxLayout(self.tab_typesetter)
         ts_layout.setContentsMargins(0, 4, 0, 0)
 
-        # Панель: файлы, отмена, вид выделенного текста (Шрифт и стиль), оригинал, справка
+        # Панель: файлы, отмена и вид текста — стиль букв (как панель «Символ» в Фотошопе),
+        # потом Жирность и Изгиб всего блока. В правке текста стиль ложится на выделенные буквы.
         bar = QHBoxLayout()
         self.btn_img = self._button("1. Стрип", None, "Открыть один стрип или папку со стрипами (Пачку)")
         img_menu = QMenu(self.btn_img)
@@ -105,9 +106,15 @@ class MainWindow(QMainWindow):
             bar.addWidget(w)
         bar.addSpacing(16)
 
-        # Кегль и ширину колонки меняют маркеры на рамке блока (зелёный и синий квадратики)
-        self.spin_stretch = self._spin(50, 400, 10, " %", self.set_stretch, "Растяжение шрифта по ширине")
-        self.spin_bold = self._spin(0, 10, 1, "", self.set_bold, "Жирность: 0 — обычный, дальше толще")
+        # Ширину колонки и кегль всех букв меняют и маркеры на рамке блока (синий и зелёный квадратики)
+        self.style_spins = {}
+        self.spin_size = self._style_spin("size", 5, 300, 0.5, "", " пт", "Кегль", decimals=1)
+        self.spin_height = self._style_spin("height", 50, 300, 5, "↕ ", " %", "Высота букв")
+        self.spin_stretch = self._style_spin("stretch", 50, 400, 10, "↔ ", " %", "Ширина букв (растяжение)")
+        self.spin_tracking = self._style_spin("tracking", -500, 1000, 10, "VA ", "",
+                                              "Межбуквенный интервал, тысячные доли кегля (как трекинг в Фотошопе)")
+        self.spin_bold = self._spin(-1, 10, 1, "", self.set_bold, "Жирность всего блока: 0 — обычный, дальше толще")
+        self.spin_bold.setSpecialValueText("—")
         self.btn_italic = self._button("Курсив", self.set_italic, "Курсив", checkable=True)
         self.btn_arch = self._button("Изгиб", self.open_arch_dialog, "Изогнуть выделенный текст дугой вверх или вниз")
         self.combo_font = QComboBox()
@@ -116,26 +123,25 @@ class MainWindow(QMainWindow):
         self.combo_font.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.combo_font.setMaxVisibleItems(25)
         self.combo_font.view().setMinimumWidth(320)  # имена шрифтов в списке — своим шрифтом, они шире
-        self.combo_font.setToolTip("Шрифт выделенного текста. Свои шрифты — меню «Шрифты»")
+        self.combo_font.setToolTip("Шрифт. Свои шрифты — меню «Шрифты»")
         self.combo_font.activated.connect(self._font_chosen)
-        bar.addWidget(self.combo_font)
-        bar.addSpacing(6)
-        bar.addWidget(QLabel("Растяг"))
-        bar.addWidget(self.spin_stretch)
-        bar.addSpacing(6)
+        for w in (self.combo_font, self.spin_size, self.spin_height, self.spin_stretch, self.spin_tracking,
+                  self.btn_italic):
+            bar.addWidget(w)
+        bar.addSpacing(12)
         bar.addWidget(QLabel("Жирность"))
         bar.addWidget(self.spin_bold)
-        bar.addSpacing(6)
-        for w in (self.btn_italic, self.btn_arch):
-            bar.addWidget(w)
+        bar.addWidget(self.btn_arch)
         bar.addStretch()
+        ts_layout.addLayout(bar)
+        style_tip = ("\nВ правке текста — выделенным буквам, иначе всем буквам выделенных блоков. "
+                     "«—» — у букв разные значения.")
+        for w in (self.combo_font, self.btn_italic, *self.style_spins.values()):
+            w.setToolTip(w.toolTip() + style_tip)
 
         self.btn_orig = self._button("Показать оригинал", self.toggle_original, "Сверить с английским оригиналом",
                                      checkable=True)
         self.btn_guide = self._button("Руководство", self.show_guide)
-        bar.addWidget(self.btn_orig)
-        bar.addWidget(self.btn_guide)
-        ts_layout.addLayout(bar)
 
         # Второй ряд: инструмент (Курсор, Текст или Карандаш), цвет и толщина Карандаша, строка состояния
         tools = QHBoxLayout()
@@ -172,6 +178,8 @@ class MainWindow(QMainWindow):
         # длинное сообщение обрезается, а не раздвигает окно
         self.lbl_status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         tools.addWidget(self.lbl_status, stretch=1)
+        tools.addWidget(self.btn_orig)
+        tools.addWidget(self.btn_guide)
         ts_layout.addLayout(tools)
 
         self.scene = QGraphicsScene(self)
@@ -224,6 +232,22 @@ class MainWindow(QMainWindow):
         if slot:
             btn.clicked.connect(slot)
         return btn
+
+    def _style_spin(self, prop, low, high, step, prefix, suffix, tip, decimals=0):
+        """Счётчик свойства букв. Значение ниже `low` показывается как «—»: у букв разные значения."""
+        spin = QDoubleSpinBox() if decimals else QSpinBox()
+        if decimals:
+            spin.setDecimals(decimals)
+        spin.setRange(low - step, high)
+        spin.setSpecialValueText("—")
+        spin.setSingleStep(step)
+        spin.setPrefix(prefix)
+        spin.setSuffix(suffix)
+        spin.setToolTip(tip)
+        spin.setKeyboardTracking(False)  # число применяется по Enter, а не на каждую цифру
+        spin.valueChanged.connect(lambda value: value > spin.minimum() and self.apply_style(**{prop: value}))
+        self.style_spins[prop] = spin
+        return spin
 
     def _spin(self, low, high, step, suffix, slot, tip) -> QSpinBox:
         spin = QSpinBox()
@@ -280,8 +304,8 @@ class MainWindow(QMainWindow):
         """Перерисовать холст целиком по Документу."""
         doc = self.document
         self.new_box = None
+        self.items = []         # до clear(): он шлёт selectionChanged, а старых элементов уже нет
         self.scene.clear()
-        self.items = []
         self.pixmap_item = None
         self.cleaned_pixmap = None
         if doc.image is not None:
@@ -491,34 +515,76 @@ class MainWindow(QMainWindow):
         if items and any(getattr(it.block, attr) != value for it in items):
             self._edit_selected(lambda b: setter(b, value))
 
+    def _style_targets(self):
+        """Чьи буквы меняет панель: [(элемент, начало, конец)]. В правке текста — выделенные
+        буквы (без выделения — весь текст), иначе все буквы выделенных блоков."""
+        editing = self.editing_item()
+        if editing is not None:
+            cursor = editing.textCursor()
+            if cursor.hasSelection():
+                return [(editing, cursor.selectionStart(), cursor.selectionEnd())]
+            return [(editing, 0, None)]
+        return [(it, 0, None) for it in self.selected_items()]
+
+    @staticmethod
+    def _styles_of(targets) -> list:
+        styles = []
+        for item, start, end in targets:
+            letters = item.block.char_styles()
+            styles += letters[start:end] if letters else [item.block.base_style]
+        return styles
+
+    def apply_style(self, **changes):
+        """Свойства букв (font, size, height, stretch, tracking, italic) — тем, кого меняет панель.
+        Если менять нечего, в историю ничего не пишется."""
+        if self._syncing:
+            return
+        targets = self._style_targets()
+        changes = clamp_style(**changes)
+        styles = self._styles_of(targets)
+        if not styles or all(getattr(s, k) == v for s in styles for k, v in changes.items()):
+            return
+        self.checkpoint()
+        for item, start, end in targets:
+            item.block.set_style(start, end, **changes)
+            item.refresh()
+        self.sync_style_controls()
+
     def set_stretch(self, value):
-        self._set_on_selected("stretch", value, TextBlock.set_stretch)
+        self.apply_style(stretch=value)
 
     def set_bold(self, value):
-        self._set_on_selected("bold", value, TextBlock.set_bold)
+        if value >= 0:
+            self._set_on_selected("bold", value, TextBlock.set_bold)
 
     def set_italic(self, checked):
-        self._set_on_selected("italic", bool(checked), TextBlock.set_italic)
+        self.apply_style(italic=bool(checked))
 
     def sync_style_controls(self):
-        """Шрифт, счётчики и «Курсив» показывают вид первого выделенного блока."""
-        items = self.selected_items()
+        """Панель показывает стиль тех букв, которые она сейчас меняет; «—» — значения разные."""
+        targets = self._style_targets()
+        styles = self._styles_of(targets)
+
+        def common(values):
+            return values[0] if values and all(v == values[0] for v in values) else None
+
         self._syncing = True
         try:
-            for w in (self.combo_font, self.spin_stretch, self.spin_bold, self.btn_italic, self.btn_arch):
-                w.setEnabled(bool(items))
-            if items:
-                b = items[0].block
-                self.spin_stretch.setValue(b.stretch)
-                self.spin_bold.setValue(b.bold)
-                self.btn_italic.setChecked(b.italic)
-                index = self.combo_font.findData(b.font)
-                self.combo_font.setPlaceholderText(f"нет шрифта: {b.font}")
-                self.combo_font.setCurrentIndex(index)
-            else:
-                self.btn_italic.setChecked(False)
-                self.combo_font.setPlaceholderText("Шрифт")
+            for w in (self.combo_font, self.spin_bold, self.btn_italic, self.btn_arch, *self.style_spins.values()):
+                w.setEnabled(bool(targets))
+            for prop, spin in self.style_spins.items():
+                value = common([getattr(s, prop) for s in styles])
+                spin.setValue(spin.minimum() if value is None else value)
+            bold = common([item.block.bold for item, _, _ in targets])
+            self.spin_bold.setValue(self.spin_bold.minimum() if bold is None else bold)
+            self.btn_italic.setChecked(bool(common([s.italic for s in styles])))
+            font = common([s.font for s in styles])
+            if font is None:
+                self.combo_font.setPlaceholderText("разные шрифты" if styles else "Шрифт")
                 self.combo_font.setCurrentIndex(-1)
+            else:
+                self.combo_font.setPlaceholderText(f"нет шрифта: {font}")
+                self.combo_font.setCurrentIndex(self.combo_font.findData(font))
         finally:
             self._syncing = False
 
@@ -554,9 +620,9 @@ class MainWindow(QMainWindow):
             self.set_font(postscript)
 
     def set_font(self, postscript):
-        if self._syncing or not self.selected_items():
+        if self._syncing or not self._style_targets():
             return
-        self._set_on_selected("font", postscript, TextBlock.set_font)
+        self.apply_style(font=postscript)
         if postscript in self.recent_fonts:
             self.recent_fonts.remove(postscript)
         self.recent_fonts.insert(0, postscript)
