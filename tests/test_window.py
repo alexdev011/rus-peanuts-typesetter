@@ -355,6 +355,109 @@ def test_no_painting_while_original_is_shown(loaded):
     assert win.can_paint
 
 
+# ------------------------------------------------------ инструмент «Текст»
+# На pe1963-04-08 под баблами (x 1000–1700, y 250–450) Текстовых блоков нет.
+
+def click(view, scene_point):
+    drag(view, Qt.MouseButton.LeftButton, [scene_point])
+
+
+@pytest.fixture
+def active(shown):
+    """Окно активно, как у человека за компьютером: клавиши доходят до текста, который правят."""
+    shown.win.activateWindow()
+    QTest.qWaitForWindowActive(shown.win, 1000)
+    return shown
+
+
+def test_text_tool_drag_makes_a_box_of_that_width(active):
+    ts, win = active, active.win
+    win.btn_text.click()
+    assert win.view.text_tool and not win.btn_cursor.isChecked()
+    count, history = len(ts.doc.blocks), ts.doc.history_size
+    win.view.centerOn(1125, 330)
+    drag(win.view, Qt.MouseButton.LeftButton, [(1000, 300), (1100, 330), (1250, 360)])
+    box = ts.doc.blocks[-1]
+    assert len(ts.doc.blocks) == count + 1 and box.is_reply and box.text == ""
+    assert box.width == pytest.approx(250, abs=2) and (box.x, box.y) == pytest.approx((1000, 300), abs=2)
+    replies = sorted(b.size for b in ts.doc.blocks[:-1] if b.is_reply)
+    assert box.size == (replies[1] + replies[2]) / 2                         # кегль — как у Реплик стрипа
+    assert box.font == win.typography.fonts.default
+    assert win.editing_item().block is box
+    QTest.keyClicks(win.view, "Hello")
+    win.finish_editing()
+    QTest.qWait(10)
+    assert box.text == "Hello" and win.editing_item() is None and box in ts.doc.blocks
+    assert ts.doc.history_size == history + 1                             # один шаг отмены
+    win.btn_undo.click()
+    assert len(ts.doc.blocks) == count
+
+
+def test_text_tool_click_makes_a_standard_box_around_the_point(active):
+    ts, win = active, active.win
+    win.btn_text.click()
+    win.view.centerOn(1600, 350)
+    click(win.view, (1600, 350))
+    item = win.editing_item()
+    centre = item.mapToScene(item.text_rect().center())
+    assert item.block.width == 160 and (centre.x(), centre.y()) == pytest.approx((1600, 350), abs=3)
+
+
+def test_empty_box_disappears_and_leaves_no_undo_step(active):
+    ts, win = active, active.win
+    count, history = len(ts.doc.blocks), ts.doc.history_size
+    win.btn_text.click()
+    win.view.centerOn(1300, 350)
+    click(win.view, (1600, 350))
+    assert len(ts.doc.blocks) == count + 1
+    click(win.view, (1100, 330))                # клик мимо заканчивает правку, а новый бокс не создаёт
+    QTest.qWait(10)
+    assert len(ts.doc.blocks) == count and len(ts.items) == count
+    assert ts.doc.history_size == history
+
+
+def test_text_tool_click_on_a_block_edits_it(active):
+    ts, win = active, active.win
+    item = ts.items[2]
+    start = item.pos()
+    win.btn_text.click()
+    centre = item.sceneBoundingRect().center()
+    win.view.centerOn(centre)
+    click(win.view, (centre.x(), centre.y()))
+    assert win.editing_item() is item and item.pos() == start and len(ts.doc.blocks) == 4
+
+
+def test_escape_finishes_editing_then_returns_to_cursor(active):
+    win = active.win
+    win.btn_text.click()
+    win.view.centerOn(1600, 350)
+    click(win.view, (1600, 350))
+    QTest.keyClicks(win.view, "A")
+    QTest.keyClick(win.view, Qt.Key.Key_Escape)
+    assert win.editing_item() is None and win.btn_text.isChecked()
+    QTest.keyClick(win.view, Qt.Key.Key_Escape)
+    assert win.btn_cursor.isChecked() and not win.view.text_tool
+
+
+def test_switching_to_another_window_does_not_end_editing(active):
+    """Создал бокс и ушёл в другое окно скопировать текст: бокс ждёт, правка не закрылась."""
+    from qtpy.QtCore import QEvent
+    from qtpy.QtGui import QFocusEvent
+
+    win = active.win
+    win.btn_text.click()
+    win.view.centerOn(1600, 350)
+    click(win.view, (1600, 350))
+    item = win.editing_item()
+    item.focusOutEvent(QFocusEvent(QEvent.Type.FocusOut, Qt.FocusReason.ActiveWindowFocusReason))
+    QTest.qWait(10)
+    assert item.is_editing() and item in win.items
+
+
+def test_no_text_box_without_a_strip(typesetter):
+    assert typesetter.win.add_text_box(10, 10) is None
+
+
 def test_new_image_keeps_translation_and_clears_history(loaded, monkeypatch):
     from rus_peanuts.ui import main_window
 

@@ -1,7 +1,8 @@
 """Главное окно: вкладка вёрстки (холст + панель кнопок) и вкладка Multi tool."""
 import os
+import statistics
 
-from qtpy.QtCore import QProcess, QRectF, Qt, QUrl
+from qtpy.QtCore import QProcess, QRectF, Qt, QTimer, QUrl
 from qtpy.QtGui import QDesktopServices, QFont, QIcon, QKeySequence, QPainter, QShortcut
 from qtpy.QtWidgets import (
     QApplication, QButtonGroup, QComboBox, QFileDialog, QGraphicsScene, QHBoxLayout, QInputDialog, QLabel,
@@ -16,7 +17,8 @@ from rus_peanuts.typesetting import analysis, project, translation
 from rus_peanuts.typesetting.batch import IMAGE_EXTENSIONS, Batch, strip_date
 from rus_peanuts.typesetting.document import BLACK, WHITE, Document, TextBlock
 from rus_peanuts.typesetting.fonts import FONT_EXTENSIONS
-from rus_peanuts.typesetting.layout import Typography
+from rus_peanuts.typesetting.hyphenation import SOFT_HYPHEN
+from rus_peanuts.typesetting.layout import REPLY_START_SIZE, Typography
 
 from . import dialogs, embedded
 from .icons import cursor_icon
@@ -30,6 +32,7 @@ from .qt_setup import add_action
 
 cv2_to_qpixmap = to_qpixmap
 RECENT_FONTS = 5  # сколько недавних шрифтов показывать вверху списка
+TEXT_BOX_WIDTH = 160  # ширина бокса, созданного инструментом «Текст» простым кликом
 
 
 def result_path(filename: str = "") -> str:
@@ -55,6 +58,8 @@ class MainWindow(QMainWindow):
         self.batch_index = -1
         self.batch_problems = None
         self.psd_process = None
+        self.items: list[BlockItem] = []        # Текстовые блоки на холсте, в порядке Документа
+        self.new_box = None                     # (бокс инструмента «Текст», Документ.version после создания)
         self.pick_note = ""                     # что не так с выбором Перевода для одного стрипа
         self.cleaned_pixmap = None
         self.orig_qpixmap = None
@@ -132,18 +137,24 @@ class MainWindow(QMainWindow):
         bar.addWidget(self.btn_guide)
         ts_layout.addLayout(bar)
 
-        # Второй ряд: инструмент (Курсор или Карандаш), цвет и толщина Карандаша, строка состояния
+        # Второй ряд: инструмент (Курсор, Текст или Карандаш), цвет и толщина Карандаша, строка состояния
         tools = QHBoxLayout()
         self.btn_cursor = self._button("Курсор", None, "Выделять и двигать текст (Esc)", checkable=True)
         self.btn_cursor.setIcon(cursor_icon())
+        self.btn_text = self._button(
+            "T Текст", None,
+            "Добавить текст: протяни рамку — бокс такой ширины, просто кликни — бокс стандартной ширины.\n"
+            "Клик по тексту — править его, клик мимо — закончить. Вернуться — «Курсор» или Esc.", checkable=True)
         self.btn_pencil = self._button(
             "✎ Карандаш", None,
             "Закрашивать стрип левой кнопкой мыши. Вернуться к выделению текста — «Курсор» или Esc.\n"
             "Правая кнопка мыши всегда стирает белым — и без Карандаша.", checkable=True)
         self.tool_buttons = QButtonGroup(self)
         self.tool_buttons.addButton(self.btn_cursor)
+        self.tool_buttons.addButton(self.btn_text)
         self.tool_buttons.addButton(self.btn_pencil)
         self.btn_cursor.setChecked(True)
+        self.btn_text.toggled.connect(self.toggle_text_tool)
         self.btn_pencil.toggled.connect(self.toggle_pencil)
         self.btn_white = self._button("Белый", lambda *_: self.set_pencil_color(WHITE), "Карандаш белым", checkable=True)
         self.btn_black = self._button("Чёрный", lambda *_: self.set_pencil_color(BLACK), "Карандаш чёрным", checkable=True)
@@ -152,8 +163,8 @@ class MainWindow(QMainWindow):
         self.pencil_colors.addButton(self.btn_black)
         self.btn_white.setChecked(True)
         self.spin_brush = self._spin(2, 200, 2, " px", self.set_brush_size, "Толщина Карандаша и ластика")
-        for w in (self.btn_cursor, self.btn_pencil, self.btn_white, self.btn_black, QLabel("Толщина"),
-                  self.spin_brush):
+        for w in (self.btn_cursor, self.btn_text, self.btn_pencil, self.btn_white, self.btn_black,
+                  QLabel("Толщина"), self.spin_brush):
             tools.addWidget(w)
         tools.addSpacing(16)
         self.lbl_status = QLabel("Добро Пожаловать!")
@@ -268,6 +279,7 @@ class MainWindow(QMainWindow):
     def rebuild_scene(self, selected=()):
         """Перерисовать холст целиком по Документу."""
         doc = self.document
+        self.new_box = None
         self.scene.clear()
         self.items = []
         self.pixmap_item = None
@@ -591,7 +603,11 @@ class MainWindow(QMainWindow):
         dialogs.arch_dialog(self, items)
 
     def keyPressEvent(self, event):
-        if event.key() == Qt.Key.Key_Escape and self.btn_pencil.isChecked():
+        if event.key() == Qt.Key.Key_Escape and self.editing_item() is not None:
+            self.finish_editing()                   # Esc в правке текста — закончить её
+            event.accept()
+            return
+        if event.key() == Qt.Key.Key_Escape and (self.btn_pencil.isChecked() or self.btn_text.isChecked()):
             self.btn_cursor.setChecked(True)
             event.accept()
             return
@@ -606,6 +622,79 @@ class MainWindow(QMainWindow):
             event.accept()
             return
         super().keyPressEvent(event)
+
+    # ------------------------------------------------------ инструмент «Текст»
+
+    def toggle_text_tool(self, on):
+        self.view.set_text_tool(on)
+        if on:
+            self.lbl_status.setText("Текст: протяни рамку или кликни, где нужен бокс. Клик по тексту — править. "
+                                    "Вернуться — «Курсор» или Esc.")
+
+    @property
+    def text_tool(self) -> bool:
+        return self.btn_text.isChecked()
+
+    def editing_item(self):
+        """Блок, текст которого сейчас правят, или None."""
+        return next((it for it in self.items if it.is_editing()), None)
+
+    def finish_editing(self) -> None:
+        item = self.editing_item()
+        if item is not None:
+            item.finish_editing()
+
+    def edit_block(self, item, scene_pos=None) -> None:
+        """Открыть правку текста блока (клик инструментом «Текст»)."""
+        self.scene.clearSelection()
+        item.setSelected(True)
+        self.checkpoint()
+        item.start_editing(scene_pos)
+
+    def add_text_box(self, x, y, width=None):
+        """Новый бокс инструментом «Текст»: с рамкой `width` его левый верхний угол в (x, y),
+        без неё — бокс стандартной ширины вокруг точки. Кегль — как у Реплик стрипа."""
+        if not self.can_paint:
+            return None
+        doc = self.document
+        sizes = [b.size for b in doc.blocks if b.is_reply]
+        block = TextBlock(text="", is_reply=True, font=self.typography.fonts.default, x=x, y=y,
+                          width=max(TextBlock.MIN_WIDTH, width or TEXT_BOX_WIDTH),
+                          size=statistics.median(sizes) if sizes else REPLY_START_SIZE)
+        if width is None:
+            rect = self.typography.bounds(block)
+            block.x, block.y = x - rect.width() / 2, y - rect.height() / 2
+        self.checkpoint()
+        doc.add(block)
+        item = BlockItem(block, self)
+        self.scene.addItem(item)
+        self.items.append(item)
+        self.scene.clearSelection()
+        item.setSelected(True)
+        self.new_box = (item, doc.version)
+        item.start_editing()
+        return item
+
+    def editing_finished(self, item) -> None:
+        """Правку закончили. Пустой блок убирается: из Qt-обработчика самого блока — чуть позже."""
+        if not item.block.text.replace(SOFT_HYPHEN, "").strip():
+            QTimer.singleShot(0, lambda: self._remove_empty(item))
+        elif self.new_box and self.new_box[0] is item:
+            self.new_box = None
+        self.sync_style_controls()
+
+    def _remove_empty(self, item) -> None:
+        if item not in self.items or item.is_editing() or item.block.text.replace(SOFT_HYPHEN, "").strip():
+            return
+        self.document.remove([item.block])
+        self.scene.removeItem(item)
+        self.items.remove(item)
+        if self.new_box and self.new_box[0] is item:
+            if self.document.version == self.new_box[1]:
+                self.drop_checkpoint()              # пустой новый бокс — будто его и не было
+            self.new_box = None
+        self.update_undo_button()
+        self.refresh_strip_list()
 
     # -------------------------------------------------------------- Карандаш
 

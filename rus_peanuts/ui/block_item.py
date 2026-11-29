@@ -10,7 +10,8 @@ HANDLE_SIZE = 10
 
 
 class BlockItem(BlockGraphic):
-    """`editor` — окно вёрстки: даёт `typography`, `checkpoint()` и `drop_checkpoint()`."""
+    """`editor` — окно вёрстки: даёт `typography`, `text_tool`, `checkpoint()`, `drop_checkpoint()`
+    и `editing_finished(item)`."""
 
     def __init__(self, block: TextBlock, editor):
         self.editor = editor
@@ -61,6 +62,9 @@ class BlockItem(BlockGraphic):
     # --------------------------------------------------------------- мышь
 
     def hoverMoveEvent(self, event):
+        if self.editor.text_tool or self.is_editing():
+            self.setCursor(Qt.CursorShape.IBeamCursor)  # инструмент «Текст»: клик — править текст
+            return
         if self.isSelected():
             pos = event.pos()
             if self.scale_handle_rect().contains(pos):
@@ -72,13 +76,32 @@ class BlockItem(BlockGraphic):
         self.setCursor(Qt.CursorShape.SizeAllCursor)
         super().hoverMoveEvent(event)
 
-    def mouseDoubleClickEvent(self, event):
-        self.editor.checkpoint()
+    def start_editing(self, scene_pos=None) -> None:
+        """Открыть правку текста; курсор — в точку `scene_pos` (по умолчанию в начало)."""
         self.setTextInteractionFlags(Qt.TextInteractionFlag.TextEditorInteraction)
         self.setFocus(Qt.FocusReason.MouseFocusReason)
+        if scene_pos is not None:
+            hit = self.document().documentLayout().hitTest(self.mapFromScene(scene_pos),
+                                                           Qt.HitTestAccuracy.FuzzyHit)
+            cursor = self.textCursor()
+            cursor.setPosition(max(0, hit))
+            self.setTextCursor(cursor)
+
+    def mouseDoubleClickEvent(self, event):
+        self.editor.checkpoint()
+        self.start_editing()
         super().mouseDoubleClickEvent(event)
 
     def focusOutEvent(self, event):
+        super().focusOutEvent(event)
+        # Ушёл в другое окно (например, скопировать текст) или открылось меню — правка продолжается
+        if event.reason() not in (Qt.FocusReason.ActiveWindowFocusReason, Qt.FocusReason.PopupFocusReason):
+            self.finish_editing()
+
+    def finish_editing(self) -> None:
+        """Закончить правку: текст уходит в блок (с переносами и “лапками”), окно узнаёт об этом."""
+        if not self.is_editing():
+            return
         self.setTextInteractionFlags(Qt.TextInteractionFlag.NoTextInteraction)
         cursor = self.textCursor()
         cursor.clearSelection()
@@ -87,7 +110,8 @@ class BlockItem(BlockGraphic):
         if self.toPlainText() != self.block.text:
             self.setPlainText(self.block.text)
         self.typography.apply_char_format(self, self.block)
-        super().focusOutEvent(event)
+        self.clearFocus()
+        self.editor.editing_finished(self)
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:

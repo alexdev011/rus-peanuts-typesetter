@@ -1,32 +1,43 @@
-"""Холст со стрипом: стрип вписывается в окно, Ctrl+колесо — масштаб, Карандаш.
+"""Холст со стрипом: стрип вписывается в окно, Ctrl+колесо — масштаб, Карандаш и инструмент «Текст».
 
 Карандаш закрашивает стрип белым или чёрным. Пока он включён, левая кнопка мыши
 рисует выбранным цветом, а блоки не выделяются и не двигаются. Правая кнопка
 мыши всегда рисует белым — быстрый ластик и без включённого Карандаша.
+
+Инструмент «Текст» создаёт боксы: протянуть рамку — бокс такой ширины, просто клик —
+бокс стандартной ширины. Клик по тексту открывает его правку, клик мимо — заканчивает её.
 """
-from qtpy.QtCore import QPointF, Qt
+from qtpy.QtCore import QPointF, QRect, QSize, Qt
 from qtpy.QtGui import QColor, QCursor, QPainter, QPen, QPixmap
-from qtpy.QtWidgets import QGraphicsView
+from qtpy.QtWidgets import QGraphicsView, QRubberBand
 
 from rus_peanuts.typesetting.document import WHITE
+
+from .block_item import BlockItem
 
 ZOOM_STEP = 1.15
 MIN_SCALE, MAX_SCALE = 0.05, 8.0
 DEFAULT_BRUSH = 24          # толщина Карандаша в пикселях стрипа
 MAX_CURSOR = 256            # больше этого курсор-кружок не рисуется
+MIN_BOX_DRAG = 6            # рамка уже этого (в точках экрана) — это просто клик
 
 
 class StripCanvasView(QGraphicsView):
-    """`editor` — окно вёрстки: даёт `can_paint`, `checkpoint()` и `paint(x0, y0, x1, y1, radius, color)`."""
+    """`editor` — окно вёрстки: даёт `can_paint`, `checkpoint()`, `paint(x0, y0, x1, y1, radius, color)`,
+    а для инструмента «Текст» — `editing_item()`, `finish_editing()`, `edit_block(item, pos)`
+    и `add_text_box(x, y, width)`."""
 
     def __init__(self, scene, editor):
         super().__init__(scene)
         self.editor = editor
         self.fit_mode = True  # стрип вписан в окно и следует за размером окна
         self.pencil = False
+        self.text_tool = False
         self.pencil_color = WHITE
         self.brush_size = DEFAULT_BRUSH
         self._stroke = None   # (кнопка мыши, цвет, последняя точка) — пока ведётся штрих
+        self._box_start = None  # где начали тянуть рамку бокса (точка окна)
+        self._rubber = QRubberBand(QRubberBand.Shape.Rectangle, self.viewport())
         self.setViewportUpdateMode(QGraphicsView.ViewportUpdateMode.FullViewportUpdate)
         self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
         self.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
@@ -75,6 +86,11 @@ class StripCanvasView(QGraphicsView):
         self.setInteractive(not self.pencil)
         self._update_cursor()
 
+    def set_text_tool(self, on: bool) -> None:
+        """Включить или выключить инструмент «Текст»."""
+        self.text_tool = bool(on)
+        self._update_cursor()
+
     def set_brush(self, color=None, size=None) -> None:
         if color is not None:
             self.pencil_color = tuple(color)
@@ -87,7 +103,10 @@ class StripCanvasView(QGraphicsView):
         return self.brush_size // 2
 
     def _update_cursor(self) -> None:
-        """Курсор Карандаша — кружок толщины кисти в текущем масштабе."""
+        """Курсор Карандаша — кружок толщины кисти в текущем масштабе; у «Текста» — I-образный."""
+        if self.text_tool:
+            self.viewport().setCursor(Qt.CursorShape.IBeamCursor)
+            return
         if not self.pencil:
             self.viewport().unsetCursor()
             return
@@ -124,7 +143,26 @@ class StripCanvasView(QGraphicsView):
             self._paint_to(event.pos())
             event.accept()
             return
+        if self.text_tool and event.button() == Qt.MouseButton.LeftButton and self._stroke is None:
+            self._text_press(event)
+            return
         super().mousePressEvent(event)
+
+    def _text_press(self, event) -> None:
+        editing = self.editor.editing_item()
+        hit = next((it for it in self.items(event.pos()) if isinstance(it, BlockItem)), None)
+        if editing is not None and hit is editing:
+            super().mousePressEvent(event)          # курсор и выделение букв внутри текста
+            return
+        event.accept()
+        if editing is not None:
+            self.editor.finish_editing()            # клик мимо — закончить правку, нового бокса нет
+        elif hit is not None:
+            self.editor.edit_block(hit, self.mapToScene(event.pos()))
+        elif self.editor.can_paint:
+            self._box_start = event.pos()
+            self._rubber.setGeometry(QRect(event.pos(), QSize()))
+            self._rubber.show()
 
     def mouseMoveEvent(self, event):
         if self._stroke is not None:
@@ -132,11 +170,27 @@ class StripCanvasView(QGraphicsView):
                 self._paint_to(event.pos())
             event.accept()
             return
+        if self._box_start is not None:
+            self._rubber.setGeometry(QRect(self._box_start, event.pos()).normalized())
+            event.accept()
+            return
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event):
         if self._stroke is not None and event.button() == self._stroke[0]:
             self._stroke = None
+            event.accept()
+            return
+        if self._box_start is not None and event.button() == Qt.MouseButton.LeftButton:
+            rect = QRect(self._box_start, event.pos()).normalized()
+            self._box_start = None
+            self._rubber.hide()
+            if rect.width() < MIN_BOX_DRAG:
+                pt = self.mapToScene(rect.center())
+                self.editor.add_text_box(pt.x(), pt.y())              # клик: бокс вокруг точки
+            else:
+                area = self.mapToScene(rect).boundingRect()
+                self.editor.add_text_box(area.left(), area.top(), area.width())
             event.accept()
             return
         super().mouseReleaseEvent(event)

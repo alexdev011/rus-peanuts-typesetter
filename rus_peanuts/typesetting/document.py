@@ -178,6 +178,10 @@ class Document:
 
     # ---------------------------------------------------------------- правки
 
+    def add(self, block: TextBlock) -> None:
+        """Текстовый блок, добавленный вручную (инструмент «Текст»)."""
+        self.blocks.append(block)
+
     def remove(self, blocks) -> None:
         ids = {id(b) for b in blocks}
         self.blocks = [b for b in self.blocks if id(b) not in ids]
