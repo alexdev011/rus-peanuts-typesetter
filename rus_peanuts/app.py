@@ -22,4 +22,5 @@ def main() -> None:
     app.setWindowIcon(QIcon(embedded.pixmap(embedded.EMBEDDED_APP_ICON_B64)))
     window = MainWindow(Typography(load_fonts()))
     window.show()
+    window.updates.check(quiet=True)
     sys.exit(app.exec())

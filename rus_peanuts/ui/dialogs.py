@@ -2,6 +2,8 @@
 from qtpy.QtCore import Qt
 from qtpy.QtWidgets import QDialog, QHBoxLayout, QLabel, QPushButton, QSlider, QTextBrowser, QVBoxLayout
 
+from rus_peanuts import __version__
+
 from . import embedded
 
 MULTITOOL_GUIDE_HTML = (
@@ -154,6 +156,7 @@ def show_about(parent):
 
     about_html = (
         "<h2 style='margin-bottom: 6px;'>RUS PEANUTS!</h2>"
+        f"<p>Версия {__version__}</p>"
         "<p>Эта прога сделана специально для нашего проекта, чтобы мы больше не тратили кучу времени "
         "на однообразную ручную чистку каждого бабла и подгонку каждой строчки в фотошопе.</p>"
         "<p><b>Наши площадки:</b><br>"

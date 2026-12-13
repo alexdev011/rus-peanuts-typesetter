@@ -1,6 +1,8 @@
 """Главное окно: вкладка вёрстки (холст + панель кнопок) и вкладка Multi tool."""
 import os
 import statistics
+import sys
+from pathlib import Path
 
 from qtpy.QtCore import QProcess, QRectF, Qt, QTimer, QUrl
 from qtpy.QtGui import QDesktopServices, QFont, QIcon, QKeySequence, QPainter, QShortcut
@@ -11,7 +13,7 @@ from qtpy.QtWidgets import (
     QTabWidget, QVBoxLayout, QWidget,
 )
 
-from rus_peanuts import publishing
+from rus_peanuts import publishing, update
 from rus_peanuts.export import psd
 from rus_peanuts.export.png import export_png
 from rus_peanuts.typesetting import analysis, project, translation
@@ -29,6 +31,7 @@ from .block_item import BlockItem
 from .canvas import DEFAULT_BRUSH, StripCanvasView
 from .multitool_tab import MultiToolQtTab
 from .qt_setup import add_action
+from .update_bar import UpdateBar
 
 
 cv2_to_qpixmap = to_qpixmap
@@ -65,6 +68,7 @@ class MainWindow(QMainWindow):
         self.cleaned_pixmap = None
         self.orig_qpixmap = None
         self.pixmap_item = None
+        self._leaving = False
         self.erased_item = None                 # подсветка стёртого, пока включено «Вернуть»
         self.items: list[BlockItem] = []
         self.recent_fonts: list[str] = []
@@ -85,6 +89,9 @@ class MainWindow(QMainWindow):
         layout.addLayout(header_layout)
 
         self.init_fixed_logo()
+
+        self.updates = UpdateBar(self.restart_updated)
+        layout.addWidget(self.updates)
 
         self.tabs = QTabWidget()
         layout.addWidget(self.tabs)
@@ -295,6 +302,7 @@ class MainWindow(QMainWindow):
         help_menu = self.menuBar().addMenu("Справка")
         help_menu.addAction("Руководство: вёрстка", self.show_guide)
         help_menu.addAction("Руководство: Multi tool", lambda: dialogs.show_multitool_guide(self))
+        help_menu.addAction("Проверить обновления", self.updates.check)
         help_menu.addAction("О нас", self.show_about)
 
     def init_fixed_logo(self):
@@ -1052,8 +1060,23 @@ class MainWindow(QMainWindow):
         answer = QMessageBox.question(self, title, text + "\nЗакрыть без сохранения?")
         return answer == QMessageBox.StandardButton.Yes
 
+    def restart_updated(self, new_exe) -> None:
+        """Поставить скачанную версию: старая закрывается, новая запускается."""
+        if self.psd_process is not None:
+            QMessageBox.information(self, "Обновление", "Фотошоп ещё собирает PSD. Дождись его и нажми снова.")
+            return
+        if not self._confirm_unsaved():
+            return
+        try:
+            update.install_and_start(new_exe, Path(sys.executable))
+        except update.UpdateError as e:
+            QMessageBox.critical(self, "Обновление", f"Обновиться не вышло: {e}.")
+            return
+        self._leaving = True        # про несохранённое уже спросили
+        self.close()
+
     def closeEvent(self, event):
-        if self._confirm_unsaved():
+        if self._leaving or self._confirm_unsaved():
             event.accept()
         else:
             event.ignore()

@@ -8,7 +8,7 @@
 ![Python Version](https://img.shields.io/badge/python-3.9+-black?style=flat&logo=python)
 ![PyQt6](https://img.shields.io/badge/GUI-PyQt6-black?style=flat&logo=qt)
 ![License](https://img.shields.io/badge/license-MIT-black?style=flat)
-![Status](https://img.shields.io/badge/release-v1.0-black?style=flat)
+![Status](https://img.shields.io/badge/release-v1.1.0-black?style=flat)
 
 
 Внутренняя утилита для автоматизации верстки и обработки стрипов Peanuts на русский язык.
@@ -87,13 +87,16 @@
 │   ├── publishing/            # Multi tool: Нарезка, Квадрат, Датировка (numpy/Pillow)
 │   ├── ui/                    # Окно на Qt: PyQt6 (или PyQt5 для Windows 8.1) через qtpy
 │   ├── app.py                 # Запуск приложения
+│   ├── update.py              # Обновление программы с GitHub Releases
 │   └── bootstrap.py           # Проверка зависимостей
 ├── fonts/                     # Набор шрифтов: сюда же копируются добавленные шрифты
 │   ├── Peanuts_by_me.ttf      #   (в git только эти три, остальные — в .gitignore)
 │   ├── MPMangaFont-Bold.ttf
 │   └── Mp Manga Bold Shadow.ttf
 ├── tests/                     # Тесты (pytest), см. tests/conftest.py
+├── tools/release.py           # Сборка релиза
 ├── docs/adr/                  # Архитектурные решения
+├── CHANGELOG.md               # Что нового (программа показывает это при обновлении)
 ├── GLOSSARY.md                # Словарь терминов проекта
 ├── requirements.txt           # Зависимости
 ├── requirements-legacy.txt    # Зависимости сборки для Windows 8.1
@@ -139,7 +142,26 @@ python -m pytest
 
 ---
 
+## Обновление
+
+При запуске программа сама смотрит, нет ли в [GitHub Releases](https://github.com/alexdev011/rus-peanuts-typesetter/releases) новой версии. Если есть, сверху появляется строка с кнопкой «Обновить»: программа скачает новый `.exe` (около 5 МБ) и перезапустится, спросив про несохранённое. Проверить вручную — «Справка → Проверить обновления». Папки `result` и `fonts` рядом с программой остаются как есть. Прежняя версия лежит рядом как `… (старая версия).exe`: если новая подвела, запусти её.
+
+Иногда меняются и библиотеки. Тогда кнопка откроет страницу релиза, и архив надо распаковать вручную.
+
+### Выпуск новой версии
+
+1. Поднять номер в `rus_peanuts/__init__.py` и добавить раздел с этим номером в `CHANGELOG.md`.
+2. Запустить `python tools/release.py`. Скрипт прогонит тесты и соберёт обе сборки (нужны окружения `venv` и `venv-legacy`, см. ниже) в `dist/release/<версия>/`.
+3. На GitHub создать релиз с тегом `v<версия>` (например `v1.1.0`), приложить **все** файлы из этой папки и опубликовать как Latest.
+
+Библиотеки в `venv` и `venv-legacy` без нужды не обновляй: после этого всем придётся качать полный архив.
+Проверить обновление до публикации можно с другим адресом релизов в переменной `RUS_PEANUTS_RELEASES` (нужны `latest/download/update.json` и `download/v<версия>/…`).
+
+---
+
 ## Сборка в один .exe файл
+
+Для раздачи собирай через `tools/release.py` (см. выше): только такие сборки умеют обновляться одним файлом. Команды ниже — для разовой сборки.
 
 Чтобы собрать программу в независимый исполняемый файл без необходимости ставить Python на других машинах:
 
