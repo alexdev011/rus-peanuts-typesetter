@@ -1,11 +1,12 @@
 """Документ вёрстки: расстановка Перевода по местам, правки Текстовых блоков, отмена."""
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from conftest import block_state, fixture_path
 from rus_peanuts.typesetting import analysis, translation
-from rus_peanuts.typesetting.document import BLACK, FALLBACK_Y, WHITE, Document, TextBlock
+from rus_peanuts.typesetting.document import BLACK, FALLBACK_Y, RESTORE, WHITE, Document, TextBlock
 
 DATA = Path(__file__).parent / "data"
 SHY = "\u00ad"
@@ -251,8 +252,6 @@ def test_undo_restores_painted_pixels(loaded):
 
 
 def test_pencil_paints_a_solid_line_in_white_or_black(doc):
-    import numpy as np
-
     doc.open_strip(np.full((100, 200, 3), 128, np.uint8))
     assert doc.paint(20, 50, 180, 50, 5, BLACK)
     assert (doc.image[45:56, 20:181] == 0).all()                 # сплошная линия толщиной 11 px
@@ -261,6 +260,36 @@ def test_pencil_paints_a_solid_line_in_white_or_black(doc):
     assert doc.paint(100, 50, 100, 50, 3, WHITE)                  # точка
     assert (doc.image[47:54, 100] == 255).all()
     assert set(np.unique(doc.image)) == {0, 128, 255}            # без сглаживания
+
+
+def test_restore_brings_back_the_original_under_the_brush_only(loaded):
+    erased = (loaded.image != loaded.original).any(axis=2)
+    y, x = (int(v[0]) for v in erased.nonzero())
+    before = loaded.image.copy()
+    loaded.checkpoint()
+    assert loaded.paint(x, y, x, y, 4, RESTORE)
+    near = np.zeros(erased.shape, bool)
+    near[max(0, y - 4):y + 5, max(0, x - 4):x + 5] = True
+    assert (loaded.image[y, x] == loaded.original[y, x]).all()
+    assert (loaded.image[~near] == before[~near]).all()
+    loaded.undo()
+    assert (loaded.image == before).all()
+
+
+def test_restore_and_paint_override_each_other(loaded):
+    for color in (BLACK, RESTORE, WHITE):
+        loaded.paint(50, 450, 90, 450, 5, color)
+        area = np.s_[446:455, 50:91]
+        want = loaded.original[area] if color == RESTORE else np.full_like(loaded.image[area], color[0])
+        assert (loaded.image[area] == want).all()
+
+
+def test_restored_place_survives_a_new_translation(loaded):
+    h, w = loaded.image.shape[:2]
+    loaded.paint(0, h // 2, w, h // 2, h, RESTORE)              # весь стрип
+    assert (loaded.image == loaded.original).all()
+    loaded.set_translation(loaded.lines)
+    assert (loaded.image == loaded.original).all()
 
 
 def test_pencil_out_of_reach_does_nothing_but_reaches_the_edge(loaded):

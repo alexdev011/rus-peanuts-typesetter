@@ -22,7 +22,8 @@ HISTORY_LIMIT = 40
 # Цвета Карандаша (BGR, как картинка стрипа) и как они хранятся в слое Карандаша
 WHITE = (255, 255, 255)
 BLACK = (0, 0, 0)
-_PENCIL_CODE = {WHITE: 1, BLACK: 2}
+RESTORE = "original"        # «Вернуть»: вместо краски — пиксели Оригинала
+_PENCIL_CODE = {WHITE: 1, BLACK: 2, RESTORE: 3}
 
 # Запасной ряд мест вверху стрипа для строк, которым не нашлось места
 FALLBACK_X, FALLBACK_STEP, FALLBACK_Y, FALLBACK_W, FALLBACK_H = 80, 180, 45, 160, 70
@@ -228,7 +229,7 @@ class Document:
         self.analysis: StripAnalysis | None = None
         self.lines: list[Line] | None = None
         self.image: np.ndarray | None = None      # то, что видно под текстом
-        self.pencil: np.ndarray | None = None     # слой Карандаша: 0 — нет, 1 — белый, 2 — чёрный
+        self.pencil: np.ndarray | None = None     # слой Карандаша: 0 — нет, иначе _PENCIL_CODE
         self.erased_sounds: tuple = ()            # номера Звуков, стёртых под строками Перевода
         self.blocks: list[TextBlock] = []
         self._history: list = []
@@ -302,8 +303,15 @@ class Document:
             return
         self.image = self.analysis.cleaned_with(self.erased_sounds)
         if self.pencil is not None:
-            self.image[self.pencil == 1] = WHITE
-            self.image[self.pencil == 2] = BLACK
+            self._apply_pencil(np.s_[:, :])
+
+    def _apply_pencil(self, area) -> None:
+        """Накладывает слой Карандаша на кусок картинки `area`."""
+        image, pencil, original = self.image[area], self.pencil[area], self.analysis.original[area]
+        image[pencil == _PENCIL_CODE[WHITE]] = WHITE
+        image[pencil == _PENCIL_CODE[BLACK]] = BLACK
+        restored = pencil == _PENCIL_CODE[RESTORE]
+        image[restored] = original[restored]
 
     # ---------------------------------------------------------------- правки
 
@@ -318,7 +326,7 @@ class Document:
     def paint(self, x0: int, y0: int, x1: int, y1: int, radius: int, color) -> bool:
         """Карандаш: закрашивает стрип линией от (x0, y0) до (x1, y1) круглой кистью.
 
-        Цвет — WHITE или BLACK. Края без сглаживания, как у карандаша Фотошопа.
+        Цвет — WHITE, BLACK или RESTORE (вернуть Оригинал: и стёртое Очисткой, и закрашенное). Края без сглаживания, как у карандаша Фотошопа.
         False — стрипа нет или кисть не достаёт до картинки.
         """
         if self.image is None or self.pencil is None:
@@ -327,13 +335,20 @@ class Document:
         r = max(0, int(radius))
         if max(x0, x1) < -r or min(x0, x1) >= w + r or max(y0, y1) < -r or min(y0, y1) >= h + r:
             return False
-        color = tuple(int(c) for c in color)
-        for layer, value in ((self.image, color), (self.pencil, _PENCIL_CODE[color])):
-            cv2.circle(layer, (x0, y0), r, value, -1)
-            if (x0, y0) != (x1, y1):
-                cv2.line(layer, (x0, y0), (x1, y1), value, 2 * r + 1)
-                cv2.circle(layer, (x1, y1), r, value, -1)
+        code = _PENCIL_CODE[color]
+        cv2.circle(self.pencil, (x0, y0), r, code, -1)
+        if (x0, y0) != (x1, y1):
+            cv2.line(self.pencil, (x0, y0), (x1, y1), code, 2 * r + 1)
+            cv2.circle(self.pencil, (x1, y1), r, code, -1)
+        self._apply_pencil(self.stroke_area(x0, y0, x1, y1, r))
         return True
+
+    def stroke_area(self, x0: int, y0: int, x1: int, y1: int, radius: int) -> tuple[slice, slice]:
+        """Кусок картинки (строки, столбцы), который мог задеть такой штрих Карандаша."""
+        h, w = self.image.shape[:2]
+        pad = radius + 2
+        return (slice(max(0, min(y0, y1) - pad), max(0, min(h, max(y0, y1) + pad + 1))),
+                slice(max(0, min(x0, x1) - pad), max(0, min(w, max(x0, x1) + pad + 1))))
 
     # --------------------------------------------------------------- отмена
 

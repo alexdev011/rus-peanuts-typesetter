@@ -484,6 +484,36 @@ def test_pencil_survives_loading_a_translation(shown, tmp_path):
     assert (ts.doc.image[436:445, 250:351] == 0).all()
 
 
+def test_restore_shows_what_was_erased_and_brings_it_back(shown, tmp_path, monkeypatch):
+    ts, win = shown, shown.win
+    erased = (ts.doc.image != ts.doc.original).any(axis=2)
+    y, x = (int(v[len(v) // 2]) for v in erased.nonzero())
+
+    def highlight():
+        return win.erased_item.pixmap().toImage().pixelColor(x, y).alpha()
+
+    win.btn_black.click()
+    assert win.erased_item is None
+    win.btn_restore.click()                     # Карандаш уже включён — меняется только цвет
+    assert win.view.pencil and highlight() > 0
+    win.spin_brush.setValue(10)
+    win.view.centerOn(x, y)
+    drag(win.view, Qt.MouseButton.LeftButton, [(x, y), (x + 20, y)])
+    assert (ts.doc.image[y, x] == ts.doc.original[y, x]).all()
+    assert highlight() == 0                     # вернул — подсветка пропала
+    win.btn_undo.click()
+    assert highlight() > 0                      # отмена возвращает и её
+
+    win.btn_orig.click()
+    assert win.erased_item is None
+    win.btn_orig.click()
+    assert win.erased_item is not None
+    with_highlight = ts.render(tmp_path / "a.png", monkeypatch)
+    win.btn_cursor.click()
+    assert win.erased_item is None
+    assert (ts.render(tmp_path / "b.png", monkeypatch) == with_highlight).all()
+
+
 def test_no_painting_while_original_is_shown(loaded):
     win = loaded.win
     win.btn_orig.click()

@@ -7,6 +7,7 @@ import pytest
 
 from conftest import block_state, fixture_path
 from rus_peanuts.typesetting import analysis, project, translation
+from rus_peanuts.typesetting.document import RESTORE
 
 DATA = Path(__file__).parent / "data"
 
@@ -84,7 +85,7 @@ def test_file_layout_is_readable_zip(edited, tmp_path):
         assert set(z.namelist()) == {"project.json", "original.png", "cleaned.png", "sound_erase.png",
                                      "pencil.png", "image.png"}
         meta = json.loads(z.read("project.json"))
-    assert (meta["format"], meta["version"]) == ("rus-peanuts-project", 4)
+    assert (meta["format"], meta["version"]) == ("rus-peanuts-project", 5)
     assert [b["font"] for b in meta["blocks"]].count("MPMangaFontBold") == 1
 
 
@@ -95,6 +96,15 @@ def test_reopened_project_keeps_pencil_when_retranslated(edited, typography, tmp
     painted = restored.image.copy()
     restored.set_translation(translation.parse("- Новая реплика\n"))
     assert (restored.image[95:125, 90:150] == painted[95:125, 90:150]).all()   # штрих Карандаша на месте
+
+
+def test_restored_original_survives_save_and_open(edited, typography, tmp_path):
+    y, x = (int(v[0]) for v in (edited.image != edited.original).any(axis=2).nonzero())
+    edited.paint(x, y, x + 30, y, 10, RESTORE)
+    project.save(edited, tmp_path / "p.rpeanuts")
+    restored = project.load(tmp_path / "p.rpeanuts", typography)
+    assert (restored.image == edited.image).all()
+    assert (restored.image[y, x] == restored.original[y, x]).all()
 
 
 def test_version_2_project_keeps_its_pencil_strokes(edited, typography, tmp_path):

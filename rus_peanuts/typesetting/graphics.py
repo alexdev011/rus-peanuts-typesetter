@@ -7,12 +7,16 @@ import math
 from dataclasses import dataclass
 
 import cv2
+import numpy as np
 from qtpy.QtCore import QPointF, QRectF, Qt
 from qtpy.QtGui import QBrush, QColor, QFont, QFontMetricsF, QImage, QPainter, QPainterPath, QPen, QPixmap
 from qtpy.QtWidgets import QGraphicsScene, QGraphicsTextItem, QStyle, QStyleOptionGraphicsItem
 
 from .document import CharStyle, Document, TextBlock
 from .hyphenation import SOFT_HYPHEN
+
+ERASED_COLOR = (130, 0, 255)    # BGR: розовый, которого в чёрно-белом стрипе нет
+ERASED_OPACITY = 0.55           # плотность подсветки там, где стёрто чёрное
 
 
 @dataclass(frozen=True)
@@ -35,6 +39,16 @@ def to_qpixmap(bgr) -> QPixmap:
     rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
     h, w, ch = rgb.shape
     return QPixmap.fromImage(QImage(rgb.data, w, h, ch * w, QImage.Format.Format_RGB888).copy())
+
+
+def erased_overlay(original, image) -> QPixmap:
+    """Подсветка стёртого: чем сильнее картинка отличается от Оригинала, тем плотнее цвет."""
+    diff = cv2.absdiff(original, image).max(axis=2)
+    h, w = diff.shape
+    bgra = np.empty((h, w, 4), np.uint8)
+    bgra[..., :3] = ERASED_COLOR
+    bgra[..., 3] = diff * ERASED_OPACITY
+    return QPixmap.fromImage(QImage(bgra.data, w, h, 4 * w, QImage.Format.Format_ARGB32).copy())
 
 
 class BlockGraphic(QGraphicsTextItem):

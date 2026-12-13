@@ -5,7 +5,8 @@ import statistics
 from qtpy.QtCore import QProcess, QRectF, Qt, QTimer, QUrl
 from qtpy.QtGui import QDesktopServices, QFont, QIcon, QKeySequence, QPainter, QShortcut
 from qtpy.QtWidgets import (
-    QApplication, QButtonGroup, QComboBox, QFileDialog, QGraphicsScene, QHBoxLayout, QInputDialog, QLabel,
+    QApplication, QButtonGroup, QComboBox, QFileDialog, QGraphicsPixmapItem, QGraphicsScene, QHBoxLayout,
+    QInputDialog, QLabel,
     QDoubleSpinBox, QListWidget, QMainWindow, QMenu, QMessageBox, QPushButton, QSizePolicy, QSpinBox, QSplitter,
     QTabWidget, QVBoxLayout, QWidget,
 )
@@ -15,14 +16,14 @@ from rus_peanuts.export import psd
 from rus_peanuts.export.png import export_png
 from rus_peanuts.typesetting import analysis, project, translation
 from rus_peanuts.typesetting.batch import IMAGE_EXTENSIONS, Batch, strip_date
-from rus_peanuts.typesetting.document import BLACK, WHITE, Document, TextBlock, clamp_style
+from rus_peanuts.typesetting.document import BLACK, RESTORE, WHITE, Document, TextBlock, clamp_style
 from rus_peanuts.typesetting.fonts import FONT_EXTENSIONS
 from rus_peanuts.typesetting.hyphenation import SOFT_HYPHEN
 from rus_peanuts.typesetting.layout import REPLY_START_SIZE, Typography
 
 from . import dialogs, embedded
 from .icons import cursor_icon
-from rus_peanuts.typesetting.graphics import to_qpixmap
+from rus_peanuts.typesetting.graphics import erased_overlay, to_qpixmap
 
 from .block_item import BlockItem
 from .canvas import DEFAULT_BRUSH, StripCanvasView
@@ -64,6 +65,7 @@ class MainWindow(QMainWindow):
         self.cleaned_pixmap = None
         self.orig_qpixmap = None
         self.pixmap_item = None
+        self.erased_item = None                 # подсветка стёртого, пока включено «Вернуть»
         self.items: list[BlockItem] = []
         self.recent_fonts: list[str] = []
         self._syncing = False
@@ -164,13 +166,18 @@ class MainWindow(QMainWindow):
         self.btn_pencil.toggled.connect(self.toggle_pencil)
         self.btn_white = self._button("Белый", lambda *_: self.set_pencil_color(WHITE), "Карандаш белым", checkable=True)
         self.btn_black = self._button("Чёрный", lambda *_: self.set_pencil_color(BLACK), "Карандаш чёрным", checkable=True)
+        self.btn_restore = self._button(
+            "Вернуть", lambda *_: self.set_pencil_color(RESTORE),
+            "Вернуть оригинал там, где проведёшь: если очистка задела рисунок или закрасил лишнее.\n"
+            "Стёртое подсвечено розовым. Вернул лишнее — сотри правой кнопкой мыши.", checkable=True)
         self.pencil_colors = QButtonGroup(self)
         self.pencil_colors.addButton(self.btn_white)
         self.pencil_colors.addButton(self.btn_black)
+        self.pencil_colors.addButton(self.btn_restore)
         self.btn_white.setChecked(True)
         self.spin_brush = self._spin(2, 200, 2, " px", self.set_brush_size, "Толщина Карандаша и ластика")
         for w in (self.btn_cursor, self.btn_text, self.btn_pencil, self.btn_white, self.btn_black,
-                  QLabel("Толщина"), self.spin_brush):
+                  self.btn_restore, QLabel("Толщина"), self.spin_brush):
             tools.addWidget(w)
         tools.addSpacing(16)
         self.lbl_status = QLabel("Добро Пожаловать!")
@@ -306,12 +313,13 @@ class MainWindow(QMainWindow):
         self.new_box = None
         self.items = []         # до clear(): он шлёт selectionChanged, а старых элементов уже нет
         self.scene.clear()
-        self.pixmap_item = None
+        self.pixmap_item = self.erased_item = None
         self.cleaned_pixmap = None
         if doc.image is not None:
             self.cleaned_pixmap = cv2_to_qpixmap(doc.image)
             self.pixmap_item = self.scene.addPixmap(self.cleaned_pixmap)
             self.scene.setSceneRect(QRectF(self.cleaned_pixmap.rect()))
+            self.sync_erased()
         for i, block in enumerate(doc.blocks):
             item = BlockItem(block, self)
             self.scene.addItem(item)
@@ -779,12 +787,26 @@ class MainWindow(QMainWindow):
 
     def toggle_pencil(self, on):
         self.view.set_pencil(on)
-        if on:
+        self.sync_erased()
+        if on and self.view.pencil_color == RESTORE:
+            self.lbl_status.setText("Вернуть: води по розовому. Правая кнопка стирает.")
+        elif on:
             self.lbl_status.setText("Карандаш: рисуй левой кнопкой мыши. Вернуться к тексту — «Курсор» или Esc.")
 
     def set_pencil_color(self, color):
         self.view.set_brush(color=color)
         self.btn_pencil.setChecked(True)  # выбрал цвет — значит, хочешь рисовать
+        self.toggle_pencil(True)          # Карандаш мог быть уже включён — подсказка и подсветка по цвету
+
+    def sync_erased(self):
+        """Подсветка стёртого: есть, только пока включено «Вернуть» и на холсте не Оригинал.
+        Лежит прямо на стрипе, под Текстовыми блоками; в Результат не попадает."""
+        if self.erased_item is not None:
+            self.scene.removeItem(self.erased_item)
+            self.erased_item = None
+        if self.pixmap_item is not None and self.can_paint and self.view.pencil and self.view.pencil_color == RESTORE:
+            overlay = erased_overlay(self.document.original, self.document.image)
+            self.erased_item = QGraphicsPixmapItem(overlay, self.pixmap_item)
 
     def set_brush_size(self, size):
         self.view.set_brush(size=size)
@@ -797,13 +819,22 @@ class MainWindow(QMainWindow):
         if self.pixmap_item is None or not self.document.paint(x0, y0, x1, y1, radius, color):
             return
         # На экране обновляется только закрашенный кусок — на больших Страницах это заметно быстрее
-        h, w = self.document.image.shape[:2]
-        left, top = max(0, min(x0, x1) - radius - 1), max(0, min(y0, y1) - radius - 1)
-        right, bottom = min(w, max(x0, x1) + radius + 2), min(h, max(y0, y1) + radius + 2)
+        area = self.document.stroke_area(x0, y0, x1, y1, radius)
+        top, left = area[0].start, area[1].start
+        image = self.document.image[area]
+        if not image.size:
+            return
         painter = QPainter(self.cleaned_pixmap)
-        painter.drawPixmap(left, top, cv2_to_qpixmap(self.document.image[top:bottom, left:right]))
+        painter.drawPixmap(left, top, cv2_to_qpixmap(image))
         painter.end()
         self.pixmap_item.setPixmap(self.cleaned_pixmap)
+        if self.erased_item is not None:
+            overlay = self.erased_item.pixmap()
+            painter = QPainter(overlay)
+            painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
+            painter.drawPixmap(left, top, erased_overlay(self.document.original[area], image))
+            painter.end()
+            self.erased_item.setPixmap(overlay)
 
     # ------------------------------------------------------------- прочее
 
@@ -823,6 +854,7 @@ class MainWindow(QMainWindow):
             for it in self.items:
                 it.setVisible(True)
             self.btn_orig.setText("Показать оригинал")
+        self.sync_erased()
 
     def show_guide(self):
         dialogs.show_guide(self)
